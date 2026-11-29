@@ -35,6 +35,8 @@ const tabs: TabItem[] = [
   { id: "reviews", label: "Rəylər (230)", icon: "star" },
 ];
 
+import { useFavorites } from "../state/FavoritesProvider";
+
 const categories = ["Bütün təkliflər (1)", "Nəqliyyat", "Elektronika"];
 const fallbackBusinessPhone = "+0509956663";
 const offerImage = "https://images.unsplash.com/photo-1492144534655-ae79c964c9d7?auto=format&fit=crop&w=900&q=85";
@@ -45,7 +47,9 @@ export function BusinessProfileScreen({ business, businessName: fallbackBusiness
   const [activeTab, setActiveTab] = useState<BusinessTab>("about");
   const [selectedCategory, setSelectedCategory] = useState(categories[0]);
   const [search, setSearch] = useState("");
-  const [isFollowing, setIsFollowing] = useState(false);
+  const favorites = useFavorites();
+  const [fallbackFollowing, setFallbackFollowing] = useState(false);
+  const isFollowing = business ? favorites.businesses.some(item => item.id === business.id) : fallbackFollowing;
   const [hoursExpanded, setHoursExpanded] = useState(false);
   const [isSaved, setIsSaved] = useState(false);
   const [galleryVisible, setGalleryVisible] = useState(false);
@@ -98,8 +102,8 @@ export function BusinessProfileScreen({ business, businessName: fallbackBusiness
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.cover}>
-          {business?.image ? (
-            <Image source={{ uri: business.image }} style={styles.coverImage} resizeMode="cover" />
+          {(business?.coverImage || business?.image) ? (
+            <Image source={{ uri: business.coverImage || business.image }} style={styles.coverImage} resizeMode="cover" />
           ) : (
             <View style={styles.coverMark}>
               <View style={styles.windmill}>
@@ -136,7 +140,7 @@ export function BusinessProfileScreen({ business, businessName: fallbackBusiness
           </View>
 
           <Pressable
-            onPress={() => setIsFollowing((current) => !current)}
+            onPress={() => business ? favorites.toggleBusiness(business) : setFallbackFollowing(current => !current)}
             style={[styles.followButton, isFollowing && styles.followingButton]}
             accessibilityRole="button"
             accessibilityState={{ selected: isFollowing }}

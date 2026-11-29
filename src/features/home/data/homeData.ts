@@ -31,6 +31,7 @@ export type Business = {
   workDayNames?: string[];
   socials?: Record<string, string | null>;
   image?: string;
+  coverImage?: string;
   images?: string[];
   productsCount?: number;
   status?: string;

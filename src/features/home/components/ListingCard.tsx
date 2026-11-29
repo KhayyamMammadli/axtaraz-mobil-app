@@ -1,24 +1,24 @@
-import { useState } from "react";
+import { useFavorites } from "../state/FavoritesProvider";
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { colors } from "../../../theme/colors";
 import type { Listing } from "../data/homeData";
 import { useI18n } from "../../../i18n/I18nProvider";
 
-type Props = { listing: Listing; onFavoriteChange?: (id: string, saved: boolean) => void; onPress?: () => void };
+type Props = { listing: Listing; onFavoriteChange?: (id: string, saved: boolean) => void; onPress?: () => void; expanded?: boolean };
 
-export function ListingCard({ listing, onFavoriteChange, onPress }: Props) {
+export function ListingCard({ listing, onFavoriteChange, onPress, expanded = false }: Props) {
   const { t } = useI18n();
-  const [saved, setSaved] = useState(false);
+  const favorites = useFavorites();
+  const saved = favorites.listings.some(item => item.id === listing.id);
 
-  const toggleFavorite = () => {
-    const nextSaved = !saved;
-    setSaved(nextSaved);
-    onFavoriteChange?.(listing.id, nextSaved);
+  const toggleFavorite = async () => {
+    const nextSaved = await favorites.toggleListing(listing);
+    if (nextSaved !== undefined) onFavoriteChange?.(listing.id, nextSaved);
   };
 
   return (
-    <Pressable onPress={onPress} disabled={!onPress} style={styles.card} accessibilityRole={onPress ? "button" : undefined}>
+    <Pressable onPress={onPress} disabled={!onPress} style={[styles.card, expanded && styles.expandedCard]} accessibilityRole={onPress ? "button" : undefined}>
       <View style={styles.imageWrap}>
         <Image source={{ uri: listing.image }} style={styles.image} resizeMode="cover" />
         {listing.badge ? (
@@ -31,8 +31,10 @@ export function ListingCard({ listing, onFavoriteChange, onPress }: Props) {
         ) : null}
         <Pressable
           accessibilityRole="button"
+          accessibilityState={{ selected: saved }}
+          disabled={!favorites.ready || favorites.listingPending}
           accessibilityLabel={saved ? "Seçilmişlərdən çıxar" : "Seçilmişlərə əlavə et"}
-          onPress={toggleFavorite}
+          onPress={event => { event.stopPropagation(); toggleFavorite(); }}
           hitSlop={8}
           style={styles.favorite}
         >
@@ -41,12 +43,12 @@ export function ListingCard({ listing, onFavoriteChange, onPress }: Props) {
       </View>
       <View style={styles.body}>
         <Text style={styles.price}>{t(listing.price)}</Text>
-        <Text style={styles.title} numberOfLines={2}>{t(listing.title)}</Text>
+        <Text style={[styles.title, expanded && styles.expandedTitle]} numberOfLines={2}>{t(listing.title)}</Text>
         <View style={styles.meta}>
           <Ionicons name="location" size={12} color={colors.muted} />
-          <Text style={styles.metaText}>{t(listing.location)}</Text>
+          <Text style={[styles.metaText, expanded && styles.expandedMeta]}>{t(listing.location)}</Text>
           <Text style={styles.metaSeparator}>·</Text>
-          <Text style={styles.metaText} numberOfLines={1}>{t(listing.age)}</Text>
+          <Text style={[styles.metaText, expanded && styles.expandedMeta]} numberOfLines={1}>{t(listing.age)}</Text>
           <View style={styles.serviceBadges}>
             {listing.badge ? <Ionicons name={listing.badge === "VIP" ? "diamond" : "ribbon"} size={13} color={colors.gold} /> : null}
             <Ionicons name="flash" size={13} color={colors.gold} />
@@ -58,7 +60,10 @@ export function ListingCard({ listing, onFavoriteChange, onPress }: Props) {
 }
 
 const styles = StyleSheet.create({
-  card: { flex: 1, minWidth: 0, overflow: "hidden", borderRadius: 13, backgroundColor: "#FFF9F7" },
+  expandedCard: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line },
+  expandedTitle: { fontSize: 15, lineHeight: 22, minHeight: 44 },
+  expandedMeta: { fontSize: 11 },
+  card: { flex: 1, minWidth: 0, overflow: "hidden", borderRadius: 13, backgroundColor: "transparent" },
   imageWrap: { width: "100%", aspectRatio: 0.98, backgroundColor: colors.soft, position: "relative", borderRadius: 13, overflow: "hidden" },
   image: { width: "100%", height: "100%" },
   badges: { position: "absolute", left: 8, top: 8, gap: 4 },

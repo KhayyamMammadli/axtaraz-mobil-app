@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  ActivityIndicator,
+  Image,
   Modal,
   Pressable,
   ScrollView,
@@ -10,19 +12,23 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { catalogCategories, type CatalogCategory } from "../data/catalogData";
+import { fetchCategories, type CatalogCategory } from "../services/categoriesApi";
 import { useI18n } from "../../../i18n/I18nProvider";
 
 type Props = {
   visible: boolean;
   onClose: () => void;
-  onSelect: (categoryPath: string) => void;
+  onSelect: (categoryPath: string, category: CatalogCategory) => void;
 };
 
 export function CatalogModal({ visible, onClose, onSelect }: Props) {
   const { t, language } = useI18n();
   const [path, setPath] = useState<CatalogCategory[]>([]);
   const [search, setSearch] = useState("");
+  const [categories, setCategories] = useState<CatalogCategory[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [failedIcons, setFailedIcons] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (visible) {
@@ -31,9 +37,21 @@ export function CatalogModal({ visible, onClose, onSelect }: Props) {
     }
   }, [visible]);
 
+  useEffect(() => {
+    if (!visible || categories !== null) return;
+    const request = new AbortController();
+    setFailed(false);
+    void fetchCategories(request.signal).then((result) => {
+      if (!request.signal.aborted) setCategories(result);
+    }).catch(() => {
+      if (!request.signal.aborted) setFailed(true);
+    });
+    return () => request.abort();
+  }, [visible, categories, attempt]);
+
   const currentCategories = path.length
     ? path[path.length - 1].children ?? []
-    : catalogCategories;
+    : categories ?? [];
   const visibleCategories = useMemo(() => {
     const query = search.trim().toLocaleLowerCase(language);
     return query
@@ -58,7 +76,7 @@ export function CatalogModal({ visible, onClose, onSelect }: Props) {
       setSearch("");
       return;
     }
-    onSelect([...path, category].map((item) => item.name).join(" / "));
+    onSelect([...path, category].map((item) => item.name).join(" / "), category);
   };
 
   return (
@@ -83,7 +101,6 @@ export function CatalogModal({ visible, onClose, onSelect }: Props) {
             />
           </Pressable>
           <View style={styles.headerTitleWrap}>
-            <Text style={styles.headerEyebrow}>{t("Axtar.az")}</Text>
             <Text style={styles.headerTitle} numberOfLines={1}>
               {path.length ? t(path[path.length - 1].name) : t("Kataloq")}
             </Text>
@@ -160,7 +177,12 @@ export function CatalogModal({ visible, onClose, onSelect }: Props) {
                 }
               >
                 <View style={styles.iconWrap}>
-                  <Text style={styles.categoryIcon}>{category.icon}</Text>
+                  {category.iconUrl && !failedIcons[category.iconUrl] ? (
+                    <Image source={{ uri: category.iconUrl }} style={styles.categoryIcon} resizeMode="contain" onError={() => {
+                      const url = category.iconUrl;
+                      if (url) setFailedIcons((current) => ({ ...current, [url]: true }));
+                    }} />
+                  ) : <Ionicons name="grid-outline" size={24} color="#9BA4B5" />}
                 </View>
                 <Text style={styles.categoryName} numberOfLines={2}>
                   {category.name}
@@ -181,7 +203,16 @@ export function CatalogModal({ visible, onClose, onSelect }: Props) {
               </Pressable>
             );
           })}
-          {visibleCategories.length === 0 ? (
+          {categories === null ? (
+            <View style={styles.emptyState}>
+              {failed ? (
+                <Pressable onPress={() => { setFailed(false); setAttempt((value) => value + 1); }} accessibilityRole="button" style={styles.retry}>
+                  <Text style={styles.emptyTitle}>{t("Kateqoriyaları yükləmək alınmadı")}</Text>
+                  <Text style={styles.doneText}>{t("Yenidən yoxla")}</Text>
+                </Pressable>
+              ) : <ActivityIndicator color="#F43D56" accessibilityLabel={t("Kataloq")} />}
+            </View>
+          ) : visibleCategories.length === 0 ? (
             <View style={styles.emptyState}>
               <Ionicons name="search-outline" size={28} color="#A1A6B2" />
               <Text style={styles.emptyTitle}>{t("Kateqoriya tapılmadı")}</Text>
@@ -213,14 +244,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#F5F6F8",
   },
   headerTitleWrap: { flex: 1, minWidth: 0, marginLeft: 12 },
-  headerEyebrow: {
-    color: "#9298A5",
-    fontSize: 10,
-    fontWeight: "600",
-    letterSpacing: 0.3,
-  },
   headerTitle: {
-    marginTop: 2,
     color: "#20232D",
     fontSize: 17,
     fontWeight: "700",
@@ -269,7 +293,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  categoryIcon: { fontSize: 28 },
+  categoryIcon: { width: 34, height: 34 },
+  retry: { alignItems: "center", gap: 8, padding: 10 },
   categoryName: { flex: 1, color: "#252832", fontSize: 15, fontWeight: "500" },
   emptyState: { alignItems: "center", paddingTop: 48 },
   emptyTitle: { marginTop: 10, color: "#333744", fontSize: 15, fontWeight: "700" },

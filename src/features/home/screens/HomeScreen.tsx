@@ -6,6 +6,7 @@ import {
   Dimensions,
   Image,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,22 +16,32 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from "react-native";
+import { FavoriteTabIcon } from "../components/FavoriteTabIcon";
 import { Ionicons } from "@expo/vector-icons";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { BusinessCard } from "../components/BusinessCard";
+import { BlogCard } from "../components/BlogCard";
+import { FavoritesScreen, type FavoritesTab } from "./FavoritesScreen";
 import { ListingCard } from "../components/ListingCard";
+import type { Place } from "../services/placesApi";
 import { LocationFilterModal } from "../components/LocationFilterModal";
 import { CatalogModal } from "../components/CatalogModal";
 import { MenuModal } from "../components/MenuModal";
+import { BusinessesScreen, defaultBusinessFilters } from "./BusinessesScreen";
 import { BusinessProfileScreen } from "./BusinessProfileScreen";
+import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
+import * as ImagePicker from "expo-image-picker";
+import { ProfileImageError, uploadProfileImage, type AuthSession } from "../services/authApi";
 import { AuthScreen } from "./AuthScreen";
 import { AccountScreen } from "./AccountScreen";
 import { ListingDetailScreen } from "./ListingDetailScreen";
 import { BlogDetailScreen, type BlogPost } from "./BlogDetailScreen";
 import { MessagesScreen } from "./MessagesScreen";
+import { CreateBlogScreen } from "./CreateBlogScreen";
 import { CreateListingScreen } from "./CreateListingScreen";
 import { BusinessLandingScreen } from "./BusinessLandingScreen";
 import { BusinessCreateScreen } from "./BusinessCreateScreen";
-import { feedTabs, ownershipCover, type Business, type Listing } from "../data/homeData";
+import { feedTabs, type Business, type Listing } from "../data/homeData";
 import { fetchOwnerships } from "../services/ownershipsApi";
 import { fetchProducts } from "../services/productsApi";
 import { fetchPosts } from "../services/postsApi";
@@ -42,24 +53,15 @@ type BottomTabId = "home" | "favorites" | "messages" | "profile";
 
 const promoImage = "https://axtar.az/img/hand.svg";
 
-function formatBlogDate(value: string | undefined, language: string) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  const locale = language === "ru" ? "ru-RU" : language === "en" ? "en-GB" : "az-AZ";
-  return date.toLocaleDateString(locale);
-}
-
-
-
 export function HomeScreen() {
   const { t, language } = useI18n();
   const [query, setQuery] = useState("");
   const [catalogVisible, setCatalogVisible] = useState(false);
   const [menuVisible, setMenuVisible] = useState(false);
   const [locationVisible, setLocationVisible] = useState(false);
-  const [selectedRegions, setSelectedRegions] = useState<string[]>([]);
-  const [selectedMetros, setSelectedMetros] = useState<string[]>([]);
+  const [selectedRegions, setSelectedRegions] = useState<Place[]>([]);
+  const [selectedMetros, setSelectedMetros] = useState<Place[]>([]);
+  const [blogCreateVisible, setBlogCreateVisible] = useState(false);
   const [createMenuVisible, setCreateMenuVisible] = useState(false);
   const [businessLandingVisible, setBusinessLandingVisible] = useState(false);
   const [businessCreateVisible, setBusinessCreateVisible] = useState(false);
@@ -71,17 +73,25 @@ export function HomeScreen() {
   const [selectedBlog, setSelectedBlog] = useState<BlogPost | null>(null);
   const [messagesVisible, setMessagesVisible] = useState(false);
   const [authVisible, setAuthVisible] = useState(false);
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoError, setPhotoError] = useState("");
+  const photoRequest = useRef(false);
   const [selectedCategory, setSelectedCategory] = useState("");
   const [activeFeed, setActiveFeed] = useState<FeedTabId>("premium");
+  const [favoritesTab, setFavoritesTab] = useState<FavoritesTab>("listings");
   const [activeBottomTab, setActiveBottomTab] = useState<BottomTabId>("home");
-  const [savedIds, setSavedIds] = useState<string[]>([]);
   const [productListings, setProductListings] = useState<Listing[]>([]);
   const [productsLoading, setProductsLoading] = useState(true);
   const [productsError, setProductsError] = useState(false);
   const [productsPage, setProductsPage] = useState(1);
   const [productsLastPage, setProductsLastPage] = useState(1);
+  const [businessFilters, setBusinessFilters] = useState(defaultBusinessFilters);
+  const [businessesVisible, setBusinessesVisible] = useState(false);
   const [businessList, setBusinessList] = useState<Business[]>([]);
+  const [businessesPage, setBusinessesPage] = useState(0);
+  const [businessesLastPage, setBusinessesLastPage] = useState(1);
+  const businessesRequest = useRef<AbortController | null>(null);
   const [businessesLoading, setBusinessesLoading] = useState(true);
   const [businessesError, setBusinessesError] = useState(false);
   const [blogPosts, setBlogPosts] = useState<BlogPost[]>([]);
@@ -116,21 +126,37 @@ export function HomeScreen() {
     void loadProducts(1);
   }, [loadProducts]);
 
-  const loadBusinesses = useCallback(async () => {
+  const loadBusinesses = useCallback(async (page = 1) => {
+    if (businessesRequest.current) return;
+    const request = new AbortController();
+    businessesRequest.current = request;
     setBusinessesLoading(true);
     try {
-      const result = await fetchOwnerships(1);
-      setBusinessList(result.businesses);
+      const result = await fetchOwnerships(page, request.signal);
+      if (request.signal.aborted) return;
+      setBusinessList((current) => {
+        if (page === 1) return result.businesses;
+        const byId = new Map(current.map((business) => [business.id, business]));
+        for (const business of result.businesses) byId.set(business.id, business);
+        return [...byId.values()];
+      });
+      setBusinessesPage(result.currentPage);
+      setBusinessesLastPage(result.lastPage);
       setBusinessesError(false);
     } catch {
-      setBusinessesError(true);
+      if (!request.signal.aborted) setBusinessesError(true);
     } finally {
-      setBusinessesLoading(false);
+      if (businessesRequest.current === request) businessesRequest.current = null;
+      if (!request.signal.aborted) setBusinessesLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void loadBusinesses();
+    return () => {
+      businessesRequest.current?.abort();
+      businessesRequest.current = null;
+    };
   }, [loadBusinesses]);
 
   const loadBlogs = useCallback(async () => {
@@ -178,28 +204,67 @@ export function HomeScreen() {
     return productListings.filter((item) => t(item.title).toLocaleLowerCase(language).includes(normalizedQuery));
   }, [productListings, query, language, t]);
 
-  const toggleSaved = (id: string, saved: boolean) => {
-    setSavedIds((current) => saved ? [...current, id] : current.filter((savedId) => savedId !== id));
+  const changeProfilePhoto = async () => {
+    if (!session || photoRequest.current) return;
+    photoRequest.current = true;
+    setPhotoBusy(true);
+    setPhotoError("");
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"] });
+      if (result.canceled) return;
+      const asset = result.assets[0];
+      const editor = ImageManipulator.manipulate(asset.uri);
+      let photoUri: string;
+      try {
+        if (Math.max(asset.width, asset.height) > 1024) {
+          editor.resize(asset.width >= asset.height ? { width: 1024 } : { height: 1024 });
+        }
+        const rendered = await editor.renderAsync();
+        try {
+          const photo = await rendered.saveAsync({ format: SaveFormat.JPEG, compress: 0.8 });
+          photoUri = photo.uri;
+        } finally {
+          rendered.release();
+        }
+      } finally {
+        editor.release();
+      }
+      const image = Platform.OS === "web"
+        ? new File([await (await fetch(photoUri)).blob()], "profile.jpg", { type: "image/jpeg" })
+        : { uri: photoUri, name: "profile.jpg", type: "image/jpeg" };
+      const logo = await uploadProfileImage(session.token, image);
+      const freshLogo = `${logo}${logo.includes("?") ? "&" : "?"}v=${Date.now()}`;
+      setSession((current) => current?.token === session.token
+        ? { ...current, customer: { ...current.customer, logo: freshLogo } }
+        : current);
+    } catch (error) {
+      setPhotoError(error instanceof ProfileImageError ? error.message : "Şəkli yükləmək alınmadı. Yenidən cəhd edin.");
+    } finally {
+      photoRequest.current = false;
+      setPhotoBusy(false);
+    }
   };
 
   const chooseBottomTab = (tab: BottomTabId) => {
+    setBusinessesVisible(false);
     setActiveBottomTab(tab);
+    bottomBarTranslateY.setValue(0);
+    bottomBarHidden.current = false;
+    lastScrollY.current = 0;
     if (tab === "messages") {
       setMessagesVisible(true);
       return;
     }
     if (tab === "profile") {
-      if (!isAuthenticated) setAuthVisible(true);
+      if (!session) setAuthVisible(true);
       return;
     }
-    const labels: Record<BottomTabId, string> = {
-      home: "Ana səhifə",
-      favorites: "Seçilmişlər",
-      messages: "Mesajlarım",
-      profile: "Profil",
-    };
-    if (tab !== "home") Alert.alert(t(labels[tab]), t("Bu bölmə növbəti mərhələdə əlavə olunacaq."));
+
   };
+
+  if (blogCreateVisible) {
+    return <CreateBlogScreen onBack={() => setBlogCreateVisible(false)} />;
+  }
 
   if (businessCreateVisible) {
     return <BusinessCreateScreen onBack={() => { setBusinessCreateVisible(false); setBusinessLandingVisible(true); }} />;
@@ -242,7 +307,7 @@ export function HomeScreen() {
   if (messagesVisible) {
     return (
       <MessagesScreen
-        onBack={() => { setMessagesVisible(false); setActiveBottomTab(isAuthenticated ? "profile" : "home"); }}
+        onBack={() => { setMessagesVisible(false); setActiveBottomTab(session ? "profile" : "home"); }}
         onOpenListing={(listing) => { setMessagesVisible(false); setSelectedListing(listing); }}
       />
     );
@@ -252,17 +317,24 @@ export function HomeScreen() {
     return (
       <AuthScreen
         onHome={() => { setAuthVisible(false); setActiveBottomTab("home"); }}
-        onLoginSuccess={() => { setIsAuthenticated(true); setAuthVisible(false); setActiveBottomTab("profile"); }}
+        onFavorites={() => { setAuthVisible(false); chooseBottomTab("favorites"); }}
+        onLoginSuccess={(nextSession) => { setSession(nextSession); setAuthVisible(false); setActiveBottomTab("profile"); }}
       />
     );
   }
 
-  if (isAuthenticated) {
+  if (session && activeBottomTab === "profile") {
     return (
       <SafeAreaView style={styles.safeArea} edges={["top"]}>
         <AccountScreen
-          onHome={() => { setIsAuthenticated(false); setActiveBottomTab("home"); }}
-          onLogout={() => { setIsAuthenticated(false); setAuthVisible(true); }}
+          customer={session.customer}
+          token={session.token}
+          photoBusy={photoBusy}
+          photoError={photoError}
+          onChangePhoto={changeProfilePhoto}
+          onHome={() => setActiveBottomTab("home")}
+          onFavorites={() => chooseBottomTab("favorites")}
+          onLogout={() => { setSession(null); setPhotoError(""); setAuthVisible(true); }}
           onSelectListing={setSelectedListing}
           onSelectBusiness={setSelectedBusiness}
           onMessages={() => { setActiveBottomTab("messages"); setMessagesVisible(true); }}
@@ -271,9 +343,52 @@ export function HomeScreen() {
     );
   }
 
+  const header = (
+      <View style={styles.header}>
+        <Pressable style={styles.catalogButton} accessibilityLabel={t("Kataloq")} onPress={() => setCatalogVisible(true)}>
+          <Ionicons name="list-outline" size={21} color={colors.white} />
+        </Pressable>
+        <View style={styles.searchBox}>
+          <Ionicons name="search" size={18} color={colors.muted} />
+          <TextInput value={query} onChangeText={setQuery} placeholder={t("Axtar...")} placeholderTextColor={colors.subtle} returnKeyType="search" style={styles.searchInput} accessibilityLabel={t(businessesVisible ? "Bizneslər" : "Elan axtar")} />
+          <Pressable
+            style={styles.locationButton}
+            onPress={() => setLocationVisible(true)}
+            accessibilityRole="button"
+            accessibilityLabel={t("Bölgə seç")}
+            accessibilityState={{ expanded: locationVisible }}
+            accessibilityValue={selectedRegions.length ? { text: selectedRegions.map((region) => region.title).join(", ") } : undefined}
+          >
+            <Ionicons name="location-outline" size={19} color={selectedRegions.length ? colors.brand : colors.muted} />
+            <Ionicons name={locationVisible ? "chevron-up" : "chevron-down"} size={13} color={colors.muted} />
+          </Pressable>
+        </View>
+        <Pressable style={styles.menuButton} accessibilityLabel={t("Menyu")} onPress={() => setMenuVisible(true)}>
+          <Ionicons name="menu" size={23} color={colors.ink} />
+        </Pressable>
+      </View>
+  );
+
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
-      <ScrollView
+      {businessesVisible ? (
+        <View style={[styles.directory, { paddingBottom: 66 + insets.bottom }]}>
+          {header}
+          <BusinessesScreen
+            businesses={businessList}
+            filters={businessFilters}
+            onFiltersChange={setBusinessFilters}
+            onPromote={() => setBusinessLandingVisible(true)}
+            loading={businessesLoading}
+            error={businessesError}
+            hasMore={businessesPage < businessesLastPage}
+            query={query}
+            onBack={() => chooseBottomTab("home")}
+            onSelect={setSelectedBusiness}
+            onLoadMore={() => void loadBusinesses(businessesPage + 1)}
+          />
+        </View>
+      ) : activeBottomTab === "favorites" ? <FavoritesScreen tab={favoritesTab} onTabChange={setFavoritesTab} onSelectListing={setSelectedListing} onSelectBusiness={setSelectedBusiness} onSelectBlog={setSelectedBlog} onExplore={() => chooseBottomTab("home")} /> : <ScrollView
         style={styles.scroll}
         stickyHeaderIndices={[3]}
         onScroll={handleScroll}
@@ -282,25 +397,7 @@ export function HomeScreen() {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-      <View style={styles.header}>
-        <Pressable style={styles.catalogButton} accessibilityLabel={t("Kataloq")} onPress={() => setCatalogVisible(true)}>
-          <Ionicons name="list-outline" size={21} color={colors.white} />
-        </Pressable>
-        <View style={styles.searchBox}>
-          <Ionicons name="search" size={18} color={colors.muted} />
-          <TextInput value={query} onChangeText={setQuery} placeholder={t("Axtar...")} placeholderTextColor={colors.subtle} returnKeyType="search" style={styles.searchInput} accessibilityLabel={t("Elan axtar")} />
-          <Pressable style={styles.locationButton} onPress={() => setLocationVisible(true)} accessibilityRole="button" accessibilityLabel={t("Bölgə seç")}>
-            <Ionicons name="location-outline" size={17} color={colors.muted} />
-            <Text style={styles.locationButtonText} numberOfLines={1}>
-              {selectedRegions.length === 0 ? t("Bölgələr") : selectedRegions.length === 1 ? selectedRegions[0] : selectedRegions.length + " " + t("seçildi")}
-            </Text>
-            <Ionicons name="chevron-down" size={14} color={colors.muted} />
-          </Pressable>
-        </View>
-        <Pressable style={styles.menuButton} accessibilityLabel={t("Menyu")} onPress={() => setMenuVisible(true)}>
-          <Ionicons name="menu" size={23} color={colors.ink} />
-        </Pressable>
-      </View>
+        {header}
         {selectedCategory ? (
           <View style={styles.selectedCategoryRow}>
             <Ionicons name="checkmark-circle" size={17} color={colors.brand} />
@@ -319,7 +416,12 @@ export function HomeScreen() {
             <Text style={styles.crown}>👑</Text>
             <Text style={styles.sectionTitle}>{t("Premium Bizneslər")}</Text>
           </View>
-          <Pressable style={styles.seeAll} onPress={() => Alert.alert(t("Premium Bizneslər"), t("Bütün bizneslər növbəti mərhələdə açılacaq."))}>
+          <Pressable style={styles.seeAll} onPress={() => {
+            bottomBarTranslateY.setValue(0);
+            bottomBarHidden.current = false;
+            lastScrollY.current = 0;
+            setBusinessesVisible(true);
+          }} accessibilityRole="button" accessibilityLabel={t("Hamısına bax")}>
             <Ionicons name="arrow-up" size={20} color={colors.brand} />
           </Pressable>
         </View>
@@ -331,39 +433,10 @@ export function HomeScreen() {
             <Pressable onPress={() => void loadBusinesses()} style={styles.businessLoadState}>
               <Text style={styles.businessLoadText}>{t("Biznesləri yükləmək alınmadı")} · {t("Yenidən yoxla")}</Text>
             </Pressable>
-          ) : businessList.map((business) => (
-            <Pressable key={business.id} style={[styles.businessCard, { width: businessCardWidth }]} onPress={() => setSelectedBusiness(business)}>
-              <View style={styles.businessCover}>
-                <Image source={{ uri: business.image || ownershipCover }} style={styles.businessCoverImage} resizeMode="cover" />
-              </View>
-              <View style={styles.businessActions}>
-                <View style={styles.businessLogoWrap}>
-                  <Image source={{ uri: business.image || ownershipCover }} style={styles.businessLogo} resizeMode="cover" />
-                </View>
-                <View style={styles.businessActionButtons}>
-                  <View style={styles.starButton}><Ionicons name="star" size={16} color={colors.white} /></View>
-                  <Pressable style={styles.followButton} onPress={() => Alert.alert(t("İzlə"), t("Biznesi izləmək üçün daxil olun."))}>
-                    <Text style={styles.followText}>{t("İzlə")}</Text>
-                  </Pressable>
-                </View>
-              </View>
-              <View style={styles.businessInfo}>
-                <Text style={styles.businessName} numberOfLines={1}>{business.name}</Text>
-                {business.slogan ? <Text style={styles.businessSlogan} numberOfLines={1}>{business.slogan}</Text> : null}
-                <View style={styles.listingCount}>
-                  <Ionicons name="grid-outline" size={13} color={colors.muted} />
-                  <Text style={styles.businessCount}>{t(business.listings)}</Text>
-                </View>
-              </View>
-              <View style={styles.businessMeta}>
-                <Ionicons name="location-outline" size={16} color={colors.muted} />
-                <View style={styles.metaDivider} />
-                <Ionicons name="car-outline" size={16} color={colors.muted} />
-                <View style={styles.metaDivider} />
-                <Ionicons name="card-outline" size={16} color={colors.muted} />
-                <View style={styles.onlineDot} />
-              </View>
-            </Pressable>
+          ) : businessList.length === 0 ? (
+            <View style={styles.businessLoadState}><Text style={styles.businessLoadText}>{t("Biznes tapılmadı")}</Text></View>
+          ) : businessList.slice(0, 20).map((business) => (
+            <BusinessCard key={business.id} business={business} style={{ width: businessCardWidth }} onPress={() => setSelectedBusiness(business)} />
           ))}
         </ScrollView>
 
@@ -405,7 +478,7 @@ export function HomeScreen() {
             {Array.from({ length: Math.ceil(visibleListings.length / 2) }, (_, rowIndex) => (
               <View key={`listing-row-${rowIndex}`} style={styles.listingRow}>
                 {visibleListings.slice(rowIndex * 2, rowIndex * 2 + 2).map((listing) => (
-                  <ListingCard key={listing.id} listing={listing} onFavoriteChange={toggleSaved} onPress={() => setSelectedListing(listing)} />
+                  <ListingCard key={listing.id} listing={listing} onPress={() => setSelectedListing(listing)} />
                 ))}
               </View>
             ))}
@@ -464,22 +537,11 @@ export function HomeScreen() {
           ) : blogPosts.length === 0 ? (
             <View style={styles.blogLoadState}><Text style={styles.blogLoadText}>{t("Blog tapılmadı")}</Text></View>
           ) : blogPosts.map((blog) => (
-            <Pressable key={blog.id} style={styles.blogCard} onPress={() => setSelectedBlog(blog)}>
-              <Image source={{ uri: blog.image }} style={styles.blogImage} resizeMode="cover" />
-              <View style={styles.blogBody}>
-                <Text style={styles.blogCategory} numberOfLines={1}>{t(blog.category)}</Text>
-                <Text style={styles.blogTitle} numberOfLines={1}>{t(blog.title)}</Text>
-                <Text style={styles.blogExcerpt} numberOfLines={2}>{t(blog.excerpt)}</Text>
-                <View style={styles.blogMeta}>
-                  <Text style={styles.blogDate}>{formatBlogDate(blog.createdAt, language)}</Text>
-                  <View style={styles.blogViews}><Ionicons name="eye-outline" size={13} color={colors.muted} /><Text style={styles.blogListings}>{blog.viewCount ?? 0}</Text></View>
-                </View>
-              </View>
-            </Pressable>
+            <BlogCard key={blog.id} blog={blog} style={{ width: 252 }} onPress={() => setSelectedBlog(blog)} />
           )) }
         </ScrollView>
         <Text style={styles.footerNote}>{t("Azərbaycanın ən yeni, ən sərfəli və ən yenilikçi elan platforması.")}</Text>
-      </ScrollView>
+      </ScrollView>}
       <CatalogModal
         visible={catalogVisible}
         onClose={() => setCatalogVisible(false)}
@@ -541,7 +603,7 @@ export function HomeScreen() {
                       setBusinessLandingVisible(true);
                       return;
                     }
-                    Alert.alert(t(action.title), t("Blog yaratma demo rejimində aktiv deyil."));
+                    setBlogCreateVisible(true);
                   }}
                   accessibilityRole="button"
                 >
@@ -639,7 +701,7 @@ function BottomItem({ icon, label, active, onPress }: BottomItemProps) {
   const { t } = useI18n();
   return (
     <Pressable onPress={onPress} style={styles.bottomItem} accessibilityRole="tab" accessibilityState={{ selected: active }}>
-      <Ionicons name={icon} size={20} color={active ? colors.brand : colors.muted} />
+      {icon === "heart" ? <FavoriteTabIcon color={active ? colors.brand : colors.muted} /> : <Ionicons name={icon} size={20} color={active ? colors.brand : colors.muted} />}
       <Text style={[styles.bottomLabel, active && styles.bottomLabelActive]} numberOfLines={1}>{t(label)}</Text>
     </Pressable>
   );
@@ -648,11 +710,11 @@ function BottomItem({ icon, label, active, onPress }: BottomItemProps) {
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.white },
 
+  directory: { flex: 1, backgroundColor: colors.white },
   header: { height: 66, paddingHorizontal: 15, flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: "#FFF9F7" },
 
   menuButton: { width: 34, height: 38, alignItems: "center", justifyContent: "center" },
-  locationButton: { width: 112, height: 34, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4, paddingLeft: 8, borderLeftWidth: 1, borderLeftColor: colors.line },
-  locationButtonText: { flex: 1, minWidth: 0, color: colors.ink, fontSize: 11, fontWeight: "600" },
+  locationButton: { width: 48, height: 40, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4, paddingLeft: 8, borderLeftWidth: 1, borderLeftColor: colors.line },
   scroll: { flex: 1 },
   scrollContent: { paddingBottom: 120, backgroundColor: "#FFF9F7" },
   searchArea: { paddingHorizontal: 15, paddingTop: 12, paddingBottom: 6, borderBottomWidth: 1, borderBottomColor: "#F5F5F5" },
@@ -669,26 +731,8 @@ const styles = StyleSheet.create({
   seeAll: { flexDirection: "row", alignItems: "center", gap: 3 },
   seeAllText: { color: colors.brand, fontSize: 10, fontWeight: "700" },
   businessRow: { paddingHorizontal: 15, gap: 12, paddingBottom: 2 },
-  businessCard: { overflow: "hidden", borderRadius: 14, backgroundColor: "#FFF9F7" },
   businessLoadState: { minWidth: 150, minHeight: 70, alignItems: "center", justifyContent: "center", paddingHorizontal: 12 },
   businessLoadText: { color: colors.muted, fontSize: 11, fontWeight: "600" },
-  businessCover: { height: 102, backgroundColor: "#080808", overflow: "hidden", borderRadius: 13 },
-  businessCoverImage: { width: "100%", height: "100%" },
-  businessActions: { minHeight: 39, paddingLeft: 45, paddingRight: 3, flexDirection: "row", alignItems: "center", justifyContent: "flex-end" },
-  businessLogoWrap: { position: "absolute", left: 4, top: -34, width: 58, height: 58, borderRadius: 30, borderWidth: 3, borderColor: colors.white, overflow: "hidden", backgroundColor: colors.white },
-  businessLogo: { width: "100%", height: "100%" },
-  businessActionButtons: { flexDirection: "row", alignItems: "center", gap: 5 },
-  starButton: { width: 29, height: 29, borderRadius: 9, alignItems: "center", justifyContent: "center", backgroundColor: colors.gold },
-  followButton: { width: 50, height: 29, borderRadius: 10, borderWidth: 1, borderColor: "#FFD4DA", alignItems: "center", justifyContent: "center" },
-  followText: { color: colors.brand, fontSize: 12, fontWeight: "700" },
-  businessInfo: { minHeight: 59, paddingHorizontal: 7, paddingTop: 0 },
-  businessName: { color: colors.ink, fontSize: 15, fontWeight: "800", letterSpacing: -0.4 },
-  businessSlogan: { color: colors.muted, fontSize: 10, marginTop: 3 },
-  listingCount: { alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 5, marginTop: 6, paddingHorizontal: 2, paddingVertical: 2 },
-  businessCount: { color: colors.muted, fontSize: 11, fontWeight: "600" },
-  businessMeta: { height: 34, flexDirection: "row", alignItems: "center", justifyContent: "space-around", paddingHorizontal: 6 },
-  metaDivider: { width: 0 },
-  onlineDot: { width: 14, height: 14, borderRadius: 8, backgroundColor: colors.green, borderWidth: 4, borderColor: "#E5F8EE" },
   stickyFeedHeader: { backgroundColor: "#FFF9F7", zIndex: 10, elevation: 10 },
   feedTabs: { marginTop: 12, paddingHorizontal: 15, gap: 16, borderBottomWidth: 1, borderBottomColor: colors.line, backgroundColor: "#FFF9F7" },
   feedTab: { minHeight: 43, flexDirection: "row", alignItems: "center", gap: 5, borderBottomWidth: 2, borderBottomColor: "transparent", paddingHorizontal: 2 },
@@ -696,7 +740,7 @@ const styles = StyleSheet.create({
   feedTabText: { color: colors.ink, fontSize: 11, fontWeight: "500" },
   feedTabTextActive: { fontWeight: "700" },
   promoCard: { minHeight: 174, marginTop: 25, marginHorizontal: 15, borderRadius: 18, overflow: "hidden", backgroundColor: "#FFE2E5", justifyContent: "center" },
-  promoStripes: { ...StyleSheet.absoluteFillObject, overflow: "hidden" },
+  promoStripes: { ...StyleSheet.absoluteFill, overflow: "hidden" },
   stripe: { position: "absolute", top: -40, width: 1, height: 260, backgroundColor: "rgba(255,255,255,0.55)", transform: [{ rotate: "35deg" }] },
   promoCopy: { width: "74%", paddingLeft: 16, paddingVertical: 14, zIndex: 2 },
   promoTitle: { color: "#3A1017", fontSize: 20, lineHeight: 24, fontWeight: "600", letterSpacing: -0.5 },
@@ -719,16 +763,6 @@ const styles = StyleSheet.create({
   blogRow: { paddingHorizontal: 15, paddingTop: 10, gap: 10 },
   blogLoadState: { width: 252, minHeight: 206, alignItems: "center", justifyContent: "center", padding: 16, borderRadius: 14, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.white },
   blogLoadText: { color: colors.muted, fontSize: 12, fontWeight: "600", textAlign: "center" },
-  blogViews: { flexDirection: "row", alignItems: "center", gap: 3 },
-  blogCard: { width: 252, overflow: "hidden", borderRadius: 14, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.white },
-  blogImage: { width: "100%", height: 124, backgroundColor: colors.soft },
-  blogBody: { padding: 11 },
-  blogCategory: { color: colors.brand, fontSize: 9, fontWeight: "700" },
-  blogTitle: { color: colors.ink, fontSize: 14, fontWeight: "800", marginTop: 5 },
-  blogExcerpt: { color: colors.muted, fontSize: 11, marginTop: 3 },
-  blogMeta: { marginTop: 10, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  blogDate: { color: colors.muted, fontSize: 9 },
-  blogListings: { color: colors.brand, fontSize: 9, fontWeight: "700" },
   footerNote: { paddingHorizontal: 24, paddingTop: 18, color: colors.muted, textAlign: "center", fontSize: 10, lineHeight: 15 },
   bottomBar: { position: "absolute", left: 0, right: 0, bottom: 0, paddingHorizontal: 6, flexDirection: "row", alignItems: "center", justifyContent: "space-around", borderTopWidth: 1, borderTopColor: colors.line, backgroundColor: colors.white },
   bottomItem: { flex: 1, height: 56, alignItems: "center", justifyContent: "center", gap: 4 },
@@ -736,7 +770,7 @@ const styles = StyleSheet.create({
   bottomLabelActive: { color: colors.brand, fontWeight: "700" },
   addButton: { width: 56, height: 56, borderRadius: 28, alignItems: "center", justifyContent: "center", backgroundColor: "#FFF9F7", marginHorizontal: 5, marginTop: -20, borderWidth: 2, borderColor: "#E64B5D" },
   createModalRoot: { flex: 1, justifyContent: "flex-end" },
-  createBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(22, 26, 36, 0.34)" },
+  createBackdrop: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(22, 26, 36, 0.34)" },
   createSheetPosition: { position: "absolute", left: 14, right: 14 },
   createSheet: { paddingHorizontal: 16, paddingTop: 10, borderRadius: 24, backgroundColor: colors.white, shadowColor: "#1A1D25", shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.16, shadowRadius: 20, elevation: 16 },
   createHandle: { alignSelf: "center", width: 38, height: 4, borderRadius: 2, marginBottom: 15, backgroundColor: "#D9DCE3" },
@@ -750,7 +784,7 @@ const styles = StyleSheet.create({
   createActionTitle: { color: colors.ink, fontSize: 14, fontWeight: "700" },
   createActionSubtitle: { color: colors.muted, fontSize: 11 },
   listingTypeModalRoot: { flex: 1, justifyContent: "flex-end" },
-  listingTypeBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(22, 26, 36, 0.38)" },
+  listingTypeBackdrop: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(22, 26, 36, 0.38)" },
   listingTypeCard: { width: "100%", paddingHorizontal: 20, paddingTop: 9, borderTopLeftRadius: 26, borderTopRightRadius: 26, backgroundColor: colors.white, shadowColor: "#121622", shadowOffset: { width: 0, height: -6 }, shadowOpacity: 0.12, shadowRadius: 18, elevation: 20 },
   listingTypeHandle: { alignSelf: "center", width: 36, height: 4, borderRadius: 2, marginBottom: 8, backgroundColor: "#D9DCE3" },
   listingTypeHeader: { minHeight: 54, flexDirection: "row", alignItems: "center", justifyContent: "space-between", borderBottomWidth: 1, borderBottomColor: colors.line },

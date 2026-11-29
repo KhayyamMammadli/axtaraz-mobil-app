@@ -1,6 +1,8 @@
+import { AXTAR_API_BASE_URL } from "./axtarApi";
+
 import type { BlogPost } from "../screens/BlogDetailScreen";
 
-const POSTS_API_URL = "https://api.axtar.az/api/posts";
+const POSTS_API_URL = `${AXTAR_API_BASE_URL}posts`;
 
 type ApiPost = {
   id: number | string;

@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   Modal,
   Pressable,
@@ -15,6 +16,10 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { colors } from "../../../theme/colors";
 import { useI18n } from "../../../i18n/I18nProvider";
 
+import { CatalogModal } from "../components/CatalogModal";
+import type { Place } from "../services/placesApi";
+import { usePlaces } from "../state/usePlaces";
+
 type CreateListingScreenProps = {
   onBack: () => void;
   intent?: "offer" | "search" | "lost";
@@ -28,15 +33,6 @@ type PickerState = {
 
 type WorkHours = Record<string, { start: string; end: string }>;
 
-const categoryOptions = [
-  "Elektronika",
-  "Daşınmaz əmlak",
-  "Nəqliyyat",
-  "Ev və bağ",
-  "Geyimlər",
-  "Xidmətlər",
-];
-const cityOptions = ["Bakı", "Sumqayıt", "Gəncə", "Mingəçevir", "Şəki", "Lənkəran"];
 const weekdays = ["Bazar ertəsi", "Çərşənbə axşamı", "Çərşənbə", "Cümə axşamı", "Cümə", "Şənbə", "Bazar"];
 const timeOptions = Array.from({ length: 48 }, (_, index) => {
   const hour = Math.floor(index / 2).toString().padStart(2, "0");
@@ -49,14 +45,43 @@ export function CreateListingScreen({ onBack, intent = "offer" }: CreateListingS
   const insets = useSafeAreaInsets();
   const [previewVisible, setPreviewVisible] = useState(false);
   const [picker, setPicker] = useState<PickerState>(null);
-  const [category, setCategory] = useState("");
+  const [catalogVisible, setCatalogVisible] = useState(false);
+  const [category, setCategory] = useState<{ id: number; path: string } | null>(null);
+  const [placePicker, setPlacePicker] = useState<"city" | "metro" | null>(null);
+  const [placeSearch, setPlaceSearch] = useState("");
   const [title, setTitle] = useState("");
   const [price, setPrice] = useState("");
   const [lostAt, setLostAt] = useState("");
   const [estimatedTime, setEstimatedTime] = useState("");
   const [rewardEnabled, setRewardEnabled] = useState(false);
   const [rewardAmount, setRewardAmount] = useState("");
-  const [city, setCity] = useState("");
+  const [city, setCity] = useState<Place | null>(null);
+  const [metro, setMetro] = useState<Place | null>(null);
+  const isBaku = city?.title.trim().toLocaleLowerCase("az-AZ") === "bakı";
+  const cities = usePlaces(placePicker === "city", null);
+  const metros = usePlaces(placePicker === "metro" && isBaku, city?.id ?? null);
+  const selectedPlaces = placePicker === "metro" ? metros : cities;
+  const placeQuery = placeSearch.trim().toLocaleLowerCase("az-AZ");
+  const matchingPlaces = selectedPlaces.places.filter((place) => place.title.toLocaleLowerCase("az-AZ").includes(placeQuery));
+
+  const openPlacePicker = (kind: "city" | "metro") => {
+    setPlaceSearch("");
+    setPlacePicker(kind);
+  };
+
+  const closePicker = () => {
+    setPlacePicker(null);
+    setPicker(null);
+  };
+
+  const selectPlace = (place: Place | null) => {
+    if (placePicker === "metro") setMetro(place);
+    else if (place && place.id !== city?.id) {
+      setCity(place);
+      setMetro(null);
+    }
+    closePicker();
+  };
   const [description, setDescription] = useState("");
   const [address, setAddress] = useState("");
   const [sameHours, setSameHours] = useState(false);
@@ -94,7 +119,7 @@ export function CreateListingScreen({ onBack, intent = "offer" }: CreateListingS
   };
 
   const handleSubmit = () => {
-    const required = [category, title.trim(), price.trim(), city, description.trim(), address.trim(), firstName.trim(), lastName.trim(), email.trim(), phone.trim(), password, passwordAgain];
+    const required = [category?.id, title.trim(), price.trim(), city?.id, description.trim(), address.trim(), firstName.trim(), lastName.trim(), email.trim(), phone.trim(), password, passwordAgain];
     if (intent === "lost") required.push(lostAt.trim(), estimatedTime.trim());
     if (required.some((value) => !value)) {
       Alert.alert(t("Məlumat çatışmır"), t("Məcburi xanaları doldurun."));
@@ -116,7 +141,7 @@ export function CreateListingScreen({ onBack, intent = "offer" }: CreateListingS
       <ListingPreview
         title={title}
         price={price}
-        city={city}
+        city={[city?.title, metro?.title].filter(Boolean).join(" · ")}
         description={description}
         address={address}
         phone={phone}
@@ -144,10 +169,11 @@ export function CreateListingScreen({ onBack, intent = "offer" }: CreateListingS
       >
         <View style={styles.sectionCard}>
           <SectionHeading title={t(intent === "lost" ? "İtkin haqqında məlumat" : "Elan haqqında məlumatlar")} />
-          <SelectField label={t("Kateqoriya seçimi")} value={category ? t(category) : ""} placeholder={t("Seçin")} onPress={() => showPicker(t("Kateqoriya seçimi"), categoryOptions, setCategory)} />
+          <SelectField label={t("Kateqoriya seçimi")} value={category?.path ?? ""} placeholder={t("Seçin")} onPress={() => setCatalogVisible(true)} />
           <FormField label={t("Elanın adı")} value={title} onChangeText={setTitle} placeholder={t(intent === "search" ? "Axtardığınız məhsul və ya xidməti yazın" : "Elanın adını yazın")} />
           <FormField label={t(intent === "search" ? "Təxmini büdcə" : "Qiymət")} value={price} onChangeText={setPrice} placeholder="0" keyboardType="decimal-pad" trailing="₼" />
-          <SelectField label={t("Şəhər")} value={city ? t(city) : ""} placeholder={t("Seçin")} onPress={() => showPicker(t("Şəhər"), cityOptions, setCity)} />
+          <SelectField label={t("Şəhər")} value={city?.title ?? ""} placeholder={t("Seçin")} onPress={() => openPlacePicker("city")} />
+          {isBaku ? <SelectField label={t("Metro")} value={metro?.title ?? ""} placeholder={t("Seçin")} onPress={() => openPlacePicker("metro")} required={false} /> : null}
           {intent === "lost" ? (
             <>
               <FormField label={t("İtmə vaxtı")} value={lostAt} onChangeText={setLostAt} placeholder="dd.mm.yyyy, --:--" />
@@ -208,7 +234,7 @@ export function CreateListingScreen({ onBack, intent = "offer" }: CreateListingS
             <View style={styles.mapRoadVertical} />
             <View style={styles.mapRoadDiagonal} />
             <Ionicons name="location" size={38} color={colors.brand} />
-            <Text style={styles.mapLabel}>{address ? t(city || "Bakı") + " · " + address : t(intent === "lost" ? "İtkinin baş verdiyi yeri seçin" : "Məkan seçin")}</Text>
+            <Text style={styles.mapLabel}>{address ? t(city?.title || "Bakı") + " · " + address : t(intent === "lost" ? "İtkinin baş verdiyi yeri seçin" : "Məkan seçin")}</Text>
           </View>
           <FormField label={t("Ünvan")} value={address} onChangeText={setAddress} placeholder={t("Ünvanı axtarın: Bakı, Nərimanov, Gəncə...")} />
           <Pressable style={styles.mapButton} onPress={() => setMapExpanded((value) => !value)} accessibilityRole="button">
@@ -303,18 +329,51 @@ export function CreateListingScreen({ onBack, intent = "offer" }: CreateListingS
         <PrimaryButton title={t("Elanı yerləşdir")} onPress={handleSubmit} />
       </View>
 
-      <Modal visible={!!picker} transparent animationType="slide" onRequestClose={() => setPicker(null)}>
+      <CatalogModal visible={catalogVisible} onClose={() => setCatalogVisible(false)} onSelect={(path, selected) => {
+        setCategory({ id: selected.id, path });
+        setCatalogVisible(false);
+      }} />
+      <Modal visible={!!picker || !!placePicker} transparent animationType="slide" onRequestClose={closePicker}>
         <View style={styles.pickerRoot}>
-          <Pressable style={styles.pickerBackdrop} onPress={() => setPicker(null)} />
+          <Pressable style={styles.pickerBackdrop} onPress={closePicker} />
           <View style={[styles.pickerSheet, { paddingBottom: Math.max(insets.bottom, 14) }]}>
             <View style={styles.pickerHandle} />
             <View style={styles.pickerHeader}>
-              <Text style={styles.pickerTitle}>{picker?.title}</Text>
-              <Pressable onPress={() => setPicker(null)} accessibilityLabel={t("Bağla")}>
+              <Text style={styles.pickerTitle}>{placePicker ? t(placePicker === "city" ? "Şəhər" : "Metro") : picker?.title}</Text>
+              <Pressable onPress={closePicker} accessibilityLabel={t("Bağla")}>
                 <Ionicons name="close" size={22} color={colors.muted} />
               </Pressable>
             </View>
-            <ScrollView style={styles.pickerOptions}>
+            {placePicker ? (
+              <TextInput
+                value={placeSearch}
+                onChangeText={setPlaceSearch}
+                placeholder={t(placePicker === "city" ? "Bölgə axtar..." : "Metro axtar...")}
+                placeholderTextColor={colors.subtle}
+                style={styles.placeSearch}
+              />
+            ) : null}
+            <ScrollView style={styles.pickerOptions} keyboardShouldPersistTaps="handled">
+              {placePicker && selectedPlaces.loading ? <ActivityIndicator style={styles.placeStatus} color={colors.brand} /> : null}
+              {placePicker && selectedPlaces.failed ? (
+                <Pressable style={styles.placeStatus} accessibilityRole="button" onPress={selectedPlaces.retry}>
+                  <Text style={styles.pickerOptionText}>{t(placePicker === "city" ? "Bölgələri yükləmək alınmadı" : "Metroları yükləmək alınmadı")} · {t("Yenidən yoxla")}</Text>
+                </Pressable>
+              ) : null}
+              {placePicker === "metro" && metro ? (
+                <Pressable style={styles.pickerOption} accessibilityRole="button" onPress={() => selectPlace(null)}>
+                  <Text style={styles.pickerOptionText}>{t("Sıfırla")}</Text>
+                </Pressable>
+              ) : null}
+              {placePicker && !selectedPlaces.loading && !selectedPlaces.failed && matchingPlaces.length === 0 ? (
+                <Text style={styles.placeEmpty}>{t(placePicker === "city" ? "Bölgə tapılmadı" : "Metro tapılmadı")}</Text>
+              ) : null}
+              {placePicker && matchingPlaces.map((place) => (
+                  <Pressable key={place.id} style={styles.pickerOption} accessibilityRole="button" onPress={() => selectPlace(place)}>
+                    <Text style={styles.pickerOptionText}>{place.title}</Text>
+                    {(placePicker === "city" ? city : metro)?.id === place.id ? <Ionicons name="checkmark" size={19} color={colors.brand} /> : null}
+                  </Pressable>
+                ))}
               {picker?.options.map((option) => (
                 <Pressable
                   key={option}
@@ -367,14 +426,14 @@ function FormField({ label, value, onChangeText, placeholder, keyboardType = "de
   );
 }
 
-function FieldLabel({ text }: { text: string }) {
-  return <Text style={styles.fieldLabel}>{text}<Text style={styles.required}> *</Text></Text>;
+function FieldLabel({ text, required = true }: { text: string; required?: boolean }) {
+  return <Text style={styles.fieldLabel}>{text}{required ? <Text style={styles.required}> *</Text> : null}</Text>;
 }
 
-function SelectField({ label, value, placeholder, onPress }: { label: string; value: string; placeholder: string; onPress: () => void }) {
+function SelectField({ label, value, placeholder, onPress, required }: { label: string; value: string; placeholder: string; onPress: () => void; required?: boolean }) {
   return (
     <View style={styles.field}>
-      <FieldLabel text={label} />
+      <FieldLabel text={label} required={required} />
       <Pressable style={styles.inputWrap} onPress={onPress} accessibilityRole="button">
         <Text style={[styles.selectValue, !value && styles.placeholder]}>{value || placeholder}</Text>
         <Ionicons name="chevron-down" size={20} color={colors.muted} />
@@ -611,11 +670,14 @@ const styles = StyleSheet.create({
   primaryButtonText: { color: colors.white, fontSize: 15, fontWeight: "800" },
   previewFab: { position: "absolute", right: 16, width: 62, height: 62, borderRadius: 31, alignItems: "center", justifyContent: "center", borderWidth: 3, borderColor: colors.white, backgroundColor: colors.brand, shadowColor: colors.brand, shadowOffset: { width: 0, height: 5 }, shadowOpacity: 0.25, shadowRadius: 12, elevation: 10 },
   pickerRoot: { flex: 1, justifyContent: "flex-end" },
-  pickerBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(20,24,34,0.38)" },
+  pickerBackdrop: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(20,24,34,0.38)" },
   pickerSheet: { maxHeight: "72%", paddingHorizontal: 18, paddingTop: 10, borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: colors.white },
   pickerHandle: { alignSelf: "center", width: 38, height: 4, marginBottom: 14, borderRadius: 2, backgroundColor: "#D9DCE3" },
   pickerHeader: { minHeight: 40, marginBottom: 8, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   pickerTitle: { color: colors.ink, fontSize: 16, fontWeight: "700" },
+  placeSearch: { minHeight: 44, borderWidth: 1, borderColor: colors.line, borderRadius: 12, paddingHorizontal: 12, color: colors.ink },
+  placeEmpty: { paddingVertical: 16, color: colors.muted, textAlign: "center" },
+  placeStatus: { paddingVertical: 16, alignItems: "center" },
   pickerOptions: { flexGrow: 0 },
   pickerOption: { minHeight: 51, flexDirection: "row", alignItems: "center", justifyContent: "space-between", borderBottomWidth: 1, borderBottomColor: colors.line },
   pickerOptionText: { color: colors.ink, fontSize: 14, fontWeight: "600" },

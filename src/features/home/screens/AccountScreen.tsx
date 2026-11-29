@@ -1,7 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   Image,
+  Keyboard,
   Modal,
   Pressable,
   ScrollView,
@@ -10,32 +12,31 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { FavoriteTabIcon } from "../components/FavoriteTabIcon";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors } from "../../../theme/colors";
 import { useI18n } from "../../../i18n/I18nProvider";
-import { businesses, listings, ownershipCover } from "../data/homeData";
+import { businesses, ownershipCover, type Listing } from "../data/homeData";
+
+import { PasswordUpdateError, profileImageUrl, updateProfilePassword, type CustomerProfile, type PasswordFields } from "../services/authApi";
+
+import { fetchMyProducts, type MyListing, type MyProductStatus } from "../services/productsApi";
+import { fetchPlaces, type Place } from "../services/placesApi";
+
+const emptyPasswordFields: PasswordFields = { current: "", next: "", confirm: "" };
 
 type AccountTab = "info" | "listings" | "businesses" | "blogs";
 type ViewMode = "grid" | "list";
-type ListingStatus = "active" | "initialReview" | "expired" | "review" | "rejected" | "cancelled";
-
-type AccountListing = {
-  id: string;
-  title: string;
-  price: string;
-  image: string;
-  status: ListingStatus;
-  location: string;
-  age: string;
-};
-
-const initialListings: AccountListing[] = [
-  { id: "my-1", title: "Haval H6", price: "34 ₼", image: listings[0].image, status: "active", location: "Bakı", age: "4 ay əvvəl" },
-  { id: "my-2", title: "BMW X5", price: "51 000 ₼", image: listings[1].image, status: "active", location: "Bakı", age: "4 ay əvvəl" },
-  { id: "my-3", title: "İşlənmiş telefon", price: "123 ₼", image: listings[2].image, status: "initialReview", location: "Sumqayıt", age: "Bu gün" },
-  { id: "my-4", title: "Ofis üçün avadanlıq", price: "850 ₼", image: listings[3].image, status: "rejected", location: "Bakı", age: "Dünən" },
-];
+const listingStatuses = [
+  { status: "ACTIVE", label: "Aktiv elanlarım", icon: "megaphone-outline" },
+  { status: "ENTRY", label: "İlkin yoxlanışda", icon: "time-outline" },
+  { status: "FINISHED", label: "Vaxtı bitmişlər", icon: "hourglass-outline" },
+  { status: "PENDING", label: "Yoxlanışda", icon: "search-outline" },
+  { status: "REWORK", label: "Xətalı", icon: "close-circle-outline" },
+  { status: "REEDIT", label: "Yenidən redaktədə", icon: "create-outline" },
+  { status: "CANCELLED", label: "Ləğv edilib", icon: "ban-outline" },
+] as const;
 
 const initialBlogs = [
   { id: "blog-1", category: "Elektronika", title: "Test", image: "https://storage.axtar.az/uploads/posts/min/2026/08/16/6a81c8c682955-8c473ea6eaaec3447d728283aea346a7.png", offers: 153 },
@@ -51,14 +52,20 @@ const tabInfo: { id: AccountTab; title: string; icon: keyof typeof Ionicons.glyp
 ];
 
 type Props = {
+  customer: CustomerProfile;
+  token: string;
+  photoBusy: boolean;
+  photoError: string;
+  onChangePhoto: () => void;
   onHome: () => void;
+  onFavorites: () => void;
   onLogout: () => void;
   onMessages: () => void;
-  onSelectListing: (listing: (typeof listings)[number]) => void;
+  onSelectListing: (listing: Listing) => void;
   onSelectBusiness: (business: (typeof businesses)[number]) => void;
 };
 
-export function AccountScreen({ onHome, onLogout, onMessages, onSelectListing, onSelectBusiness }: Props) {
+export function AccountScreen({ customer, token, photoBusy, photoError, onChangePhoto, onHome, onFavorites, onLogout, onMessages, onSelectListing, onSelectBusiness }: Props) {
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<AccountTab>("info");
@@ -67,24 +74,84 @@ export function AccountScreen({ onHome, onLogout, onMessages, onSelectListing, o
     businesses: "grid",
     blogs: "list",
   });
-  const [listingFilter, setListingFilter] = useState<ListingStatus>("active");
-  const [myListings, setMyListings] = useState(initialListings);
+  const [listingFilter, setListingFilter] = useState<MyProductStatus>("ACTIVE");
+  const [myListings, setMyListings] = useState<MyListing[]>([]);
+  const [listingCounts, setListingCounts] = useState<Partial<Record<MyProductStatus, number>>>({});
+  const [listingPage, setListingPage] = useState(1);
+  const [lastListingPage, setLastListingPage] = useState(1);
+  const [listingLoading, setListingLoading] = useState(true);
+  const [listingFailed, setListingFailed] = useState(false);
+  const [listingAttempt, setListingAttempt] = useState(0);
+  const [listingCities, setListingCities] = useState<Place[]>([]);
   const [editVisible, setEditVisible] = useState(false);
+  const [logoutVisible, setLogoutVisible] = useState(false);
+  const closeLogout = () => setLogoutVisible(false);
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [profile, setProfile] = useState({
-    firstName: "Xəyyam",
-    lastName: "Məmmədli",
-    phone: "0501234567",
-    email: "demo@axtar.az",
+    firstName: customer.name ?? "",
+    lastName: customer.last_name ?? "",
+    phone: customer.mobile_number ?? "",
+    email: customer.email ?? "",
   });
+  const avatarUrl = profileImageUrl(customer.logo);
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string>();
+  const visibleAvatarUrl = avatarUrl === failedAvatarUrl ? undefined : avatarUrl;
   const [draftProfile, setDraftProfile] = useState(profile);
-  const [currentPassword, setCurrentPassword] = useState("axtar123");
-  const [passwordFields, setPasswordFields] = useState({ current: "", next: "", confirm: "" });
+  const [passwordFields, setPasswordFields] = useState(emptyPasswordFields);
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passwordError, setPasswordError] = useState("");
+  const [passwordToast, setPasswordToast] = useState(false);
+  const passwordRequest = useRef<AbortController | null>(null);
 
-  const filteredListings = useMemo(
-    () => myListings.filter((item) => item.status === listingFilter),
-    [listingFilter, myListings],
-  );
+  useEffect(() => () => passwordRequest.current?.abort(), []);
+
+  useEffect(() => {
+    if (!passwordToast) return;
+    const timer = setTimeout(() => setPasswordToast(false), 3200);
+    return () => clearTimeout(timer);
+  }, [passwordToast]);
+
+  const showingListings = tab === "listings";
+  useEffect(() => {
+    if (!showingListings) return;
+    const request = new AbortController();
+    setListingLoading(true);
+    setListingFailed(false);
+    void fetchMyProducts(token, listingFilter, listingPage, request.signal).then((result) => {
+      if (request.signal.aborted) return;
+      setListingCounts(result.counts);
+      setLastListingPage(result.lastPage);
+      setMyListings((current) => {
+        if (listingPage === 1) return result.listings;
+        const byId = new Map(current.map((item) => [item.id, item]));
+        for (const item of result.listings) byId.set(item.id, item);
+        return [...byId.values()];
+      });
+    }).catch(() => {
+      if (!request.signal.aborted) setListingFailed(true);
+    }).finally(() => {
+      if (!request.signal.aborted) setListingLoading(false);
+    });
+    return () => request.abort();
+  }, [token, showingListings, listingFilter, listingPage, listingAttempt]);
+
+  useEffect(() => {
+    if (!showingListings || listingCities.length) return;
+    const request = new AbortController();
+    void fetchPlaces(null, request.signal).then((cities) => {
+      if (!request.signal.aborted) setListingCities(cities);
+    }).catch(() => {});
+    return () => request.abort();
+  }, [showingListings, listingCities.length]);
+
+  const selectListingStatus = (status: MyProductStatus) => {
+    if (status === listingFilter) return;
+    setListingFilter(status);
+    setListingPage(1);
+    setMyListings([]);
+    setListingLoading(true);
+    setListingFailed(false);
+  };
 
   const setMode = (next: ViewMode) => {
     if (tab === "info") return;
@@ -106,48 +173,54 @@ export function AccountScreen({ onHome, onLogout, onMessages, onSelectListing, o
     Alert.alert(t("Məlumatlar yeniləndi"), t("Profil məlumatlarınız yadda saxlanıldı."));
   };
 
-  const savePassword = () => {
+  const closePassword = () => {
+    if (passwordRequest.current) return;
+    setPasswordVisible(false);
+    setPasswordFields(emptyPasswordFields);
+    setPasswordError("");
+  };
+
+  const savePassword = async () => {
+    if (passwordRequest.current) return;
     if (!passwordFields.current || !passwordFields.next || !passwordFields.confirm) {
-      Alert.alert(t("Məlumatları tamamlayın"), t("Bütün xanaları doldurun."));
-      return;
-    }
-    if (passwordFields.current !== currentPassword) {
-      Alert.alert(t("Şifrə yanlışdır"), t("Hazırkı şifrənizi düzgün daxil edin."));
+      setPasswordError(t("Bütün xanaları doldurun."));
       return;
     }
     if (passwordFields.next.length < 6) {
-      Alert.alert(t("Şifrə zəifdir"), t("Yeni şifrə ən azı 6 simvoldan ibarət olmalıdır."));
+      setPasswordError(t("Yeni şifrə ən azı 6 simvoldan ibarət olmalıdır."));
       return;
     }
     if (passwordFields.next !== passwordFields.confirm) {
-      Alert.alert(t("Şifrələr uyğun deyil"), t("Yeni şifrə və təkrar şifrə eyni olmalıdır."));
+      setPasswordError(t("Yeni şifrə və təkrar şifrə eyni olmalıdır."));
       return;
     }
-    setCurrentPassword(passwordFields.next);
-    setPasswordFields({ current: "", next: "", confirm: "" });
-    setPasswordVisible(false);
-    Alert.alert(t("Şifrə yeniləndi"), t("Yeni şifrəniz yadda saxlanıldı."));
-  };
 
-  const confirmLogout = () => {
-    Alert.alert(t("Hesabdan çıxış"), t("Hesabdan çıxmaq istəyirsiniz?"), [
-      { text: t("İmtina et"), style: "cancel" },
-      { text: t("Çıxış"), style: "destructive", onPress: onLogout },
-    ]);
-  };
-
-  const deleteListing = (item: AccountListing) => {
-    Alert.alert(t("Elanı sil"), t("Bu mock elanı siyahıdan silmək istəyirsiniz?"), [
-      { text: t("İmtina et"), style: "cancel" },
-      { text: t("Sil"), style: "destructive", onPress: () => setMyListings((current) => current.filter((entry) => entry.id !== item.id)) },
-    ]);
+    Keyboard.dismiss();
+    const request = new AbortController();
+    passwordRequest.current = request;
+    setPasswordBusy(true);
+    setPasswordError("");
+    try {
+      await updateProfilePassword(token, passwordFields, request.signal);
+      if (request.signal.aborted) return;
+      setPasswordFields(emptyPasswordFields);
+      setPasswordVisible(false);
+      setPasswordToast(true);
+    } catch (error) {
+      if (!request.signal.aborted) {
+        setPasswordError(t(error instanceof PasswordUpdateError ? error.message : "Şifrəni yeniləmək alınmadı. Yenidən cəhd edin."));
+      }
+    } finally {
+      passwordRequest.current = null;
+      if (!request.signal.aborted) setPasswordBusy(false);
+    }
   };
 
   return (
     <View style={styles.screen}>
       <View style={[styles.topBar, { paddingTop: 5 }]}>
         <View style={styles.topSpacer} />
-        <Pressable onPress={confirmLogout} style={styles.logoutButton} accessibilityRole="button" accessibilityLabel={t("Hesabdan çıxış")}>
+        <Pressable onPress={() => setLogoutVisible(true)} style={styles.logoutButton} accessibilityRole="button" accessibilityLabel={t("Hesabdan çıxış")}>
           <Ionicons name="log-out-outline" size={21} color={colors.ink} />
         </Pressable>
       </View>
@@ -190,17 +263,23 @@ export function AccountScreen({ onHome, onLogout, onMessages, onSelectListing, o
           <View style={styles.profileCard}>
             <View style={styles.avatarRow}>
               <View style={styles.avatar}>
-                <Ionicons name="person" size={42} color="#16181D" />
+                {visibleAvatarUrl ? (
+                  <Image source={{ uri: visibleAvatarUrl }} style={styles.avatarImage} onError={() => setFailedAvatarUrl(visibleAvatarUrl)} />
+                ) : <Ionicons name="person" size={42} color="#16181D" />}
               </View>
               <Pressable
                 style={styles.photoButton}
-                onPress={() => Alert.alert(t("Profil şəkli"), t("Şəkil yükləmə demo versiyada əlçatan deyil."))}
+                onPress={onChangePhoto}
+                disabled={photoBusy}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: photoBusy, busy: photoBusy }}
               >
-                <Ionicons name="camera-outline" size={16} color={colors.ink} />
-                <Text style={styles.photoButtonText}>{t("Şəkli dəyiş")}</Text>
+                {photoBusy ? <ActivityIndicator size="small" color={colors.brand} /> : <Ionicons name="camera-outline" size={16} color={colors.ink} />}
+                <Text style={styles.photoButtonText}>{t(photoBusy ? "Şəkil yüklənir…" : "Şəkli dəyiş")}</Text>
               </Pressable>
             </View>
-            <Text style={styles.profileName}>{profile.firstName} {profile.lastName}</Text>
+            {!editVisible && photoError ? <Text style={styles.passwordError} accessibilityRole="alert" accessibilityLiveRegion="polite">{t(photoError)}</Text> : null}
+            <Text style={styles.profileName}>{`${profile.firstName} ${profile.lastName}`.trim() || customer.full_name || "—"}</Text>
             <Text style={styles.profileEmail}>{profile.email}</Text>
 
             <Pressable onPress={openEdit} style={styles.inlineAction}>
@@ -213,14 +292,14 @@ export function AccountScreen({ onHome, onLogout, onMessages, onSelectListing, o
               <Text style={styles.passwordDots}>••••••••••••</Text>
               <Ionicons name="eye-off-outline" size={25} color={colors.muted} />
             </View>
-            <Pressable onPress={() => setPasswordVisible(true)} style={styles.inlineAction}>
+            <Pressable onPress={() => { setPasswordToast(false); setPasswordVisible(true); }} style={styles.inlineAction}>
               <Text style={styles.inlineActionText}>{t("Şifrəni yenilə")}</Text>
               <Ionicons name="create-outline" size={19} color={colors.action} />
             </Pressable>
             <View style={styles.divider} />
-            <InfoField label={t("Telefon nömrəsi:")} value={formatPhone(profile.phone)} />
-            <InfoField label={t("E-poçt ünvanı:")} value={profile.email} />
-            <InfoField label={t("Qeydiyyat tarixi:")} value="29.11.2025" last />
+            <InfoField label={t("Telefon nömrəsi:")} value={profile.phone || "—"} />
+            <InfoField label={t("E-poçt ünvanı:")} value={profile.email || "—"} />
+            <InfoField label={t("Qeydiyyat tarixi:")} value={formatRegistrationDate(customer.created_at)} last />
           </View>
         ) : null}
 
@@ -228,46 +307,56 @@ export function AccountScreen({ onHome, onLogout, onMessages, onSelectListing, o
           <View>
             <Text style={styles.sectionHeading}>{t("Elanlarım")}</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterTabs}>
-              {([
-                { status: "active", label: "Aktiv elanlarım", icon: "megaphone-outline" },
-                { status: "initialReview", label: "İlkin yoxlanışda", icon: "time-outline" },
-                { status: "expired", label: "Vaxtı bitmişlər", icon: "hourglass-outline" },
-                { status: "review", label: "Yoxlanışda", icon: "search-outline" },
-                { status: "rejected", label: "Xətalı", icon: "close-circle-outline" },
-                { status: "cancelled", label: "Ləğv edilib", icon: "ban-outline" },
-              ] as const).map(({ status, label, icon }) => {
+              {listingStatuses.map(({ status, label, icon }) => {
                 const active = listingFilter === status;
-                const count = myListings.filter((item) => item.status === status).length;
+                const count = listingCounts[status];
                 return (
                   <Pressable
                     key={status}
-                    onPress={() => setListingFilter(status)}
+                    onPress={() => selectListingStatus(status)}
                     style={[styles.filterTab, active && styles.filterTabActive]}
                     accessibilityRole="tab"
                     accessibilityState={{ selected: active }}
                   >
                     <Ionicons name={icon} size={19} color={active ? colors.brand : colors.muted} />
-                    <Text style={[styles.filterText, active && styles.filterTextActive]}>{t(label)} ({count})</Text>
+                    <Text style={[styles.filterText, active && styles.filterTextActive]}>{t(label)}{count === undefined ? "" : ` (${count})`}</Text>
                   </Pressable>
                 );
               })}
             </ScrollView>
-            {filteredListings.length ? (
+            {myListings.length ? (
               <View style={viewModes.listings === "grid" ? styles.grid : styles.list}>
-                {filteredListings.map((item) => (
-                  <ListingItem
-                    key={item.id}
-                    item={item}
-                    mode={viewModes.listings}
-                    onEdit={() => Alert.alert(t("Elanı redaktə et"), t("Elan redaktəsi demo rejimində aktiv deyil."))}
-                    onDelete={() => deleteListing(item)}
-                    onPress={() => onSelectListing({ id: item.id, title: item.title, price: item.price, image: item.image, location: item.location, age: item.age })}
-                  />
-                ))}
+                {myListings.map((listing) => {
+                  const item = { ...listing, location: listingCities.find((city) => city.id === listing.cityId)?.title ?? listing.location };
+                  return (
+                    <ListingItem
+                      key={item.id}
+                      item={item}
+                      mode={viewModes.listings}
+                      onEdit={() => Alert.alert(t("Elanı redaktə et"), t("Elan redaktəsi demo rejimində aktiv deyil."))}
+                      onDelete={() => Alert.alert(t("Elanı sil"), t("Elan silmək hazırda mümkün deyil."))}
+                      onPress={() => onSelectListing(item)}
+                    />
+                  );
+                })}
               </View>
-            ) : (
+            ) : !listingLoading && !listingFailed ? (
               <EmptyState title={t("Elan yoxdur")} body={t("Bu statusda elan tapılmadı.")} />
-            )}
+            ) : null}
+            {listingLoading ? <ActivityIndicator style={styles.listingFeedback} color={colors.brand} accessibilityLabel={t("Elanlar yüklənir...")} /> : listingFailed || listingPage < lastListingPage ? (
+              <Pressable
+                accessibilityRole="button"
+                style={styles.listingFeedback}
+                onPress={() => {
+                  setListingLoading(true);
+                  if (listingFailed) setListingAttempt((attempt) => attempt + 1);
+                  else setListingPage(listingPage + 1);
+                }}
+              >
+                <Text style={styles.inlineActionText}>{t(listingFailed ? "Yenidən yoxla" : "Daha çox elan")}</Text>
+                {listingFailed ? <Text style={styles.logoutMessage}>{t("Elanları yükləmək mümkün olmadı")}</Text> : null}
+              </Pressable>
+            ) : null}
           </View>
         ) : null}
 
@@ -308,7 +397,7 @@ export function AccountScreen({ onHome, onLogout, onMessages, onSelectListing, o
 
       <View style={[styles.bottomBar, { paddingBottom: Math.max(8, insets.bottom) }]}>
         <BottomItem icon="home" label="Ana səhifə" onPress={onHome} />
-        <BottomItem icon="heart" label="Seçilmişlər" onPress={() => Alert.alert(t("Seçilmişlər"), t("Bu bölmə növbəti mərhələdə əlavə olunacaq."))} />
+        <BottomItem icon="heart" label="Seçilmişlər" onPress={onFavorites} />
         <View style={styles.bottomAdd}><Ionicons name="add" size={27} color={colors.brand} /></View>
         <BottomItem icon="chatbubble-ellipses" label="Mesajlarım" onPress={onMessages} />
         <BottomItem icon="person-circle-outline" label="Kabinetim" active onPress={() => setTab("info")} />
@@ -317,24 +406,52 @@ export function AccountScreen({ onHome, onLogout, onMessages, onSelectListing, o
       <ProfileEditModal
         visible={editVisible}
         profile={draftProfile}
+        avatarUrl={visibleAvatarUrl}
+        photoBusy={photoBusy}
+        photoError={photoError}
+        onChangePhoto={onChangePhoto}
         onChange={setDraftProfile}
         onClose={() => setEditVisible(false)}
         onSave={saveProfile}
       />
+      <Modal visible={logoutVisible} transparent animationType="slide" onRequestClose={closeLogout}>
+        <View style={styles.sheetBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={closeLogout} accessibilityRole="button" accessibilityLabel={t("Bağla")} />
+          <View accessibilityViewIsModal style={[styles.sheetScroll, styles.sheetCard, { paddingBottom: Math.max(24, insets.bottom + 12) }]}>
+            <View style={styles.sheetHandle} />
+            <View style={styles.modalHeader}>
+              <Text accessibilityRole="header" style={styles.modalTitle}>{t("Hesabdan çıxış")}</Text>
+              <Pressable onPress={closeLogout} hitSlop={10} accessibilityRole="button" accessibilityLabel={t("Bağla")}>
+                <Ionicons name="close" size={24} color={colors.ink} />
+              </Pressable>
+            </View>
+            <Text style={styles.logoutMessage}>{t("Hesabdan çıxmaq istəyirsiniz?")}</Text>
+            <ModalActions cancelLabel={t("İmtina et")} saveLabel={t("Çıxış")} onCancel={closeLogout} onSave={onLogout} />
+          </View>
+        </View>
+      </Modal>
       <PasswordModal
         visible={passwordVisible}
         values={passwordFields}
-        onChange={setPasswordFields}
-        onClose={() => setPasswordVisible(false)}
+        busy={passwordBusy}
+        error={passwordError}
+        onChange={(fields) => { setPasswordFields(fields); setPasswordError(""); }}
+        onClose={closePassword}
         onSave={savePassword}
       />
+      {passwordToast ? (
+        <View pointerEvents="none" accessibilityRole="alert" accessibilityLiveRegion="polite" style={[styles.passwordToast, { bottom: 76 + insets.bottom }]}>
+          <View style={styles.toastIcon}><Ionicons name="checkmark" size={17} color={colors.white} /></View>
+          <Text style={styles.toastTitle}>{t("Şifrə yeniləndi")}</Text>
+        </View>
+      ) : null}
     </View>
   );
 }
 
-function formatPhone(phone: string) {
-  const value = phone.replace(/\D/g, "");
-  return value.length === 10 ? `(+994) ${value.slice(0, 3)} ${value.slice(3, 6)}-${value.slice(6, 8)}-${value.slice(8)}` : phone;
+function formatRegistrationDate(value: string | null) {
+  const date = value?.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return date ? `${date[3]}.${date[2]}.${date[1]}` : "—";
 }
 
 function ModeButton({ icon, active, label, onPress }: { icon: keyof typeof Ionicons.glyphMap; active: boolean; label: string; onPress: () => void }) {
@@ -354,7 +471,7 @@ function InfoField({ label, value, last }: { label: string; value: string; last?
   );
 }
 
-function ListingItem({ item, mode, onEdit, onDelete, onPress }: { item: AccountListing; mode: ViewMode; onEdit: () => void; onDelete: () => void; onPress: () => void }) {
+function ListingItem({ item, mode, onEdit, onDelete, onPress }: { item: Listing; mode: ViewMode; onEdit: () => void; onDelete: () => void; onPress: () => void }) {
   const { t } = useI18n();
   const image = <Image source={{ uri: item.image }} style={mode === "grid" ? styles.listingImage : styles.rowImage} resizeMode="cover" />;
   if (mode === "list") {
@@ -365,7 +482,7 @@ function ListingItem({ item, mode, onEdit, onDelete, onPress }: { item: AccountL
           <View style={styles.rowCopy}>
             <Text style={styles.rowPrice}>{t(item.price)}</Text>
             <Text style={styles.rowTitle} numberOfLines={2}>{t(item.title)}</Text>
-            <Text style={styles.rowMeta}>{t(item.location)} · {t(item.age)}</Text>
+            <Text style={styles.rowMeta}>{[item.location, item.age].filter(Boolean).map(t).join(" · ")}</Text>
           </View>
         </Pressable>
         <View style={styles.rowActions}>
@@ -378,7 +495,7 @@ function ListingItem({ item, mode, onEdit, onDelete, onPress }: { item: AccountL
   return (
     <View style={styles.listingCard}>
       <View style={styles.cardImageWrap}>
-        <Pressable style={StyleSheet.absoluteFillObject} onPress={onPress} accessibilityRole="button">
+        <Pressable style={StyleSheet.absoluteFill} onPress={onPress} accessibilityRole="button">
           {image}
         </Pressable>
         <View style={styles.cardActions}>
@@ -390,7 +507,7 @@ function ListingItem({ item, mode, onEdit, onDelete, onPress }: { item: AccountL
       <Pressable style={styles.cardCopy} onPress={onPress} accessibilityRole="button">
         <Text style={styles.rowPrice}>{t(item.price)}</Text>
         <Text style={styles.rowTitle} numberOfLines={1}>{t(item.title)}</Text>
-        <Text style={styles.rowMeta}>{t(item.location)} · {t(item.age)}</Text>
+        <Text style={styles.rowMeta}>{[item.location, item.age].filter(Boolean).map(t).join(" · ")}</Text>
       </Pressable>
     </View>
   );
@@ -413,7 +530,7 @@ function BusinessItem({ item, mode, onPress }: { item: (typeof businesses)[numbe
   return (
     <View style={styles.businessCard}>
       <View style={styles.businessCover}>
-        <Pressable style={StyleSheet.absoluteFillObject} onPress={onPress} accessibilityRole="button">
+        <Pressable style={StyleSheet.absoluteFill} onPress={onPress} accessibilityRole="button">
           <Image source={{ uri: ownershipCover }} style={styles.businessImage} resizeMode="cover" />
         </Pressable>
         <View style={styles.cardActions}>
@@ -474,14 +591,18 @@ function BottomItem({ icon, label, active, onPress }: { icon: keyof typeof Ionic
   const { t } = useI18n();
   return (
     <Pressable onPress={onPress} style={styles.bottomItem} accessibilityRole="tab" accessibilityState={{ selected: !!active }}>
-      <Ionicons name={icon} size={20} color={active ? colors.brand : colors.muted} />
+      {icon === "heart" ? <FavoriteTabIcon color={active ? colors.brand : colors.muted} /> : <Ionicons name={icon} size={20} color={active ? colors.brand : colors.muted} />}
       <Text style={[styles.bottomLabel, active && styles.bottomLabelActive]} numberOfLines={1}>{t(label)}</Text>
     </Pressable>
   );
 }
 
-function ProfileEditModal({ visible, profile, onChange, onClose, onSave }: {
+function ProfileEditModal({ visible, profile, avatarUrl, photoBusy, photoError, onChangePhoto, onChange, onClose, onSave }: {
   visible: boolean;
+  avatarUrl?: string;
+  photoBusy: boolean;
+  photoError: string;
+  onChangePhoto: () => void;
   profile: { firstName: string; lastName: string; phone: string; email: string };
   onChange: (profile: { firstName: string; lastName: string; phone: string; email: string }) => void;
   onClose: () => void;
@@ -492,7 +613,7 @@ function ProfileEditModal({ visible, profile, onChange, onClose, onSave }: {
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.sheetBackdrop}>
-        <Pressable style={StyleSheet.absoluteFillObject} onPress={onClose} accessibilityRole="button" accessibilityLabel={t("Bağla")} />
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityRole="button" accessibilityLabel={t("Bağla")} />
         <ScrollView
           style={styles.sheetScroll}
           contentContainerStyle={[styles.sheetCard, { paddingBottom: Math.max(24, insets.bottom + 12) }]}
@@ -501,7 +622,15 @@ function ProfileEditModal({ visible, profile, onChange, onClose, onSave }: {
         >
             <View style={styles.sheetHandle} />
             <View style={styles.modalHeader}><Text style={styles.modalTitle}>{t("Məlumatlarını yenilə")}</Text><Pressable onPress={onClose}><Ionicons name="close" size={24} color={colors.ink} /></Pressable></View>
-            <View style={styles.avatarRowSmall}><View style={styles.avatarSmall}><Ionicons name="person" size={28} color="#16181D" /></View><Pressable style={styles.photoButtonSmall} onPress={() => Alert.alert(t("Profil şəkli"), t("Şəkil yükləmə demo versiyada əlçatan deyil."))}><Text style={styles.photoButtonText}>{t("Şəkli dəyiş")}</Text></Pressable></View>
+            <View style={styles.avatarRowSmall}>
+              <View style={styles.avatarSmall}>
+                {avatarUrl ? <Image source={{ uri: avatarUrl }} style={styles.avatarImage} /> : <Ionicons name="person" size={28} color="#16181D" />}
+              </View>
+              <Pressable style={styles.photoButtonSmall} onPress={onChangePhoto} disabled={photoBusy} accessibilityRole="button" accessibilityState={{ disabled: photoBusy, busy: photoBusy }}>
+                <Text style={styles.photoButtonText}>{t(photoBusy ? "Şəkil yüklənir…" : "Şəkli dəyiş")}</Text>
+              </Pressable>
+            </View>
+            {photoError ? <Text style={styles.passwordError} accessibilityRole="alert" accessibilityLiveRegion="polite">{t(photoError)}</Text> : null}
             <FormField label={t("Adınız")} value={profile.firstName} onChangeText={(firstName) => onChange({ ...profile, firstName })} />
             <FormField label={t("Soyadınız")} value={profile.lastName} onChangeText={(lastName) => onChange({ ...profile, lastName })} />
             <FormField label={t("Telefon nömrəsi")} value={profile.phone} onChangeText={(phone) => onChange({ ...profile, phone })} keyboardType="phone-pad" />
@@ -513,10 +642,12 @@ function ProfileEditModal({ visible, profile, onChange, onClose, onSave }: {
   );
 }
 
-function PasswordModal({ visible, values, onChange, onClose, onSave }: {
+function PasswordModal({ visible, values, busy, error, onChange, onClose, onSave }: {
   visible: boolean;
-  values: { current: string; next: string; confirm: string };
-  onChange: (value: { current: string; next: string; confirm: string }) => void;
+  values: PasswordFields;
+  busy: boolean;
+  error: string;
+  onChange: (value: PasswordFields) => void;
   onClose: () => void;
   onSave: () => void;
 }) {
@@ -525,7 +656,7 @@ function PasswordModal({ visible, values, onChange, onClose, onSave }: {
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.sheetBackdrop}>
-        <Pressable style={StyleSheet.absoluteFillObject} onPress={onClose} accessibilityRole="button" accessibilityLabel={t("Bağla")} />
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} disabled={busy} accessibilityRole="button" accessibilityLabel={t("Bağla")} />
         <ScrollView
           style={styles.sheetScroll}
           contentContainerStyle={[styles.sheetCard, { paddingBottom: Math.max(24, insets.bottom + 12) }]}
@@ -533,42 +664,52 @@ function PasswordModal({ visible, values, onChange, onClose, onSave }: {
           showsVerticalScrollIndicator={false}
         >
             <View style={styles.sheetHandle} />
-            <View style={styles.modalHeader}><Text style={styles.modalTitle}>{t("Şifrəni yenilə")}</Text><Pressable onPress={onClose}><Ionicons name="close" size={24} color={colors.ink} /></Pressable></View>
-            <FormField label={t("Hazırkı şifrə")} value={values.current} onChangeText={(current) => onChange({ ...values, current })} secureTextEntry />
-            <FormField label={t("Yeni şifrə")} value={values.next} onChangeText={(next) => onChange({ ...values, next })} secureTextEntry />
-            <FormField label={t("Şifrə təkrarı")} value={values.confirm} onChangeText={(confirm) => onChange({ ...values, confirm })} secureTextEntry />
-            <ModalActions cancelLabel={t("İmtina et")} saveLabel={t("Yadda saxla")} onCancel={onClose} onSave={onSave} />
+            <View style={styles.modalHeader}><Text style={styles.modalTitle}>{t("Şifrəni yenilə")}</Text><Pressable onPress={onClose} disabled={busy}><Ionicons name="close" size={24} color={colors.ink} /></Pressable></View>
+            <FormField label={t("Hazırkı şifrə")} value={values.current} onChangeText={(current) => onChange({ ...values, current })} secureTextEntry disabled={busy} />
+            <FormField label={t("Yeni şifrə")} value={values.next} onChangeText={(next) => onChange({ ...values, next })} secureTextEntry disabled={busy} />
+            <FormField label={t("Şifrə təkrarı")} value={values.confirm} onChangeText={(confirm) => onChange({ ...values, confirm })} secureTextEntry disabled={busy} />
+            {error ? <Text style={styles.passwordError} accessibilityRole="alert" accessibilityLiveRegion="polite">{error}</Text> : null}
+            <ModalActions cancelLabel={t("İmtina et")} saveLabel={t(busy ? "Yadda saxlanılır…" : "Yadda saxla")} onCancel={onClose} onSave={onSave} busy={busy} />
         </ScrollView>
       </View>
     </Modal>
   );
 }
 
-function FormField({ label, value, onChangeText, secureTextEntry, keyboardType }: {
+function FormField({ label, value, onChangeText, secureTextEntry, keyboardType, disabled }: {
   label: string;
   value: string;
   onChangeText: (value: string) => void;
   secureTextEntry?: boolean;
+  disabled?: boolean;
   keyboardType?: "default" | "email-address" | "phone-pad";
 }) {
   return (
     <View style={styles.formField}>
       <Text style={styles.formLabel}>{label}</Text>
-      <TextInput value={value} onChangeText={onChangeText} style={styles.input} placeholder={label} placeholderTextColor={colors.subtle} secureTextEntry={secureTextEntry} keyboardType={keyboardType} autoCapitalize={keyboardType === "email-address" ? "none" : "sentences"} />
+      <TextInput value={value} onChangeText={onChangeText} style={styles.input} placeholder={label} placeholderTextColor={colors.subtle} secureTextEntry={secureTextEntry} keyboardType={keyboardType} editable={!disabled} autoCapitalize={secureTextEntry || keyboardType === "email-address" ? "none" : "sentences"} />
     </View>
   );
 }
 
-function ModalActions({ cancelLabel, saveLabel, onCancel, onSave }: { cancelLabel: string; saveLabel: string; onCancel: () => void; onSave: () => void }) {
+function ModalActions({ cancelLabel, saveLabel, onCancel, onSave, busy = false }: { cancelLabel: string; saveLabel: string; onCancel: () => void; onSave: () => void; busy?: boolean }) {
   return (
     <View style={styles.modalActions}>
-      <Pressable onPress={onCancel} style={styles.cancelButton}><Text style={styles.cancelText}>{cancelLabel}</Text></Pressable>
-      <Pressable onPress={onSave} style={styles.saveButton}><Text style={styles.saveText}>{saveLabel}</Text></Pressable>
+      <Pressable onPress={onCancel} disabled={busy} accessibilityRole="button" style={styles.cancelButton}><Text style={styles.cancelText}>{cancelLabel}</Text></Pressable>
+      <Pressable onPress={onSave} disabled={busy} accessibilityRole="button" accessibilityState={{ busy, disabled: busy }} style={[styles.saveButton, busy && styles.saveBusy]}>
+        {busy ? <ActivityIndicator color={colors.white} size="small" /> : null}
+        <Text style={styles.saveText}>{saveLabel}</Text>
+      </Pressable>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  saveBusy: { flexDirection: "row", gap: 7, opacity: 0.8 },
+  passwordError: { color: "#B3243C", fontSize: 14, marginTop: 4 },
+  passwordToast: { position: "absolute", left: 16, right: 16, zIndex: 2, minHeight: 50, borderRadius: 14, paddingHorizontal: 13, paddingVertical: 9, gap: 10, backgroundColor: colors.ink, flexDirection: "row", alignItems: "center", elevation: 5 },
+  toastIcon: { width: 27, height: 27, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: colors.green },
+  toastTitle: { flex: 1, color: colors.white, fontSize: 15, fontWeight: "700" },
   screen: { flex: 1, backgroundColor: "#F4F5F7" },
   topBar: { height: 58, paddingHorizontal: 18, flexDirection: "row", alignItems: "center", justifyContent: "space-between", backgroundColor: "#FFFFFF" },
   topSpacer: { flex: 1 },
@@ -587,6 +728,7 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: 14, paddingTop: 8 },
   profileCard: { paddingHorizontal: 20, paddingTop: 23, paddingBottom: 20, borderRadius: 22, backgroundColor: "#FFFFFF" },
   avatarRow: { minHeight: 128, flexDirection: "row", alignItems: "center", gap: 22 },
+  avatarImage: { width: "100%", height: "100%", borderRadius: 42 },
   avatar: { width: 94, height: 94, borderRadius: 48, alignItems: "center", justifyContent: "center", backgroundColor: "#F3F4F6", borderWidth: 6, borderColor: "#F8F8F9" },
   photoButton: { minHeight: 44, paddingHorizontal: 16, borderRadius: 24, borderWidth: 1, borderColor: colors.line, flexDirection: "row", alignItems: "center", gap: 7 },
   photoButtonText: { color: colors.ink, fontSize: 13, fontWeight: "600" },
@@ -660,6 +802,8 @@ const styles = StyleSheet.create({
   sheetCard: { paddingTop: 12, paddingHorizontal: 20 },
   sheetHandle: { width: 38, height: 5, alignSelf: "center", marginBottom: 14, borderRadius: 3, backgroundColor: "#D6D9DF" },
   modalHeader: { minHeight: 38, marginBottom: 14, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  listingFeedback: { paddingVertical: 16, alignItems: "center", gap: 5 },
+  logoutMessage: { color: colors.muted, fontSize: 15, lineHeight: 22, marginBottom: 12 },
   modalTitle: { color: colors.ink, fontSize: 20, fontWeight: "700" },
   avatarRowSmall: { minHeight: 100, flexDirection: "row", alignItems: "center", gap: 20, marginBottom: 10 },
   avatarSmall: { width: 66, height: 66, borderRadius: 36, alignItems: "center", justifyContent: "center", backgroundColor: colors.soft },

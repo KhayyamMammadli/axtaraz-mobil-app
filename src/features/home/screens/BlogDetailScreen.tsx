@@ -16,6 +16,8 @@ import { GalleryViewerModal } from "../components/GalleryViewerModal";
 import { colors } from "../../../theme/colors";
 import { useI18n } from "../../../i18n/I18nProvider";
 
+import { useFavorites } from "../state/FavoritesProvider";
+
 export type BlogPost = {
   id: string;
   slug?: string;
@@ -52,6 +54,8 @@ export function BlogDetailScreen({ blog, images, onBack }: Props) {
   const [galleryIndex, setGalleryIndex] = useState(0);
   const [activeSlide, setActiveSlide] = useState(0);
   const [liked, setLiked] = useState(false);
+  const favorites = useFavorites();
+  const saved = favorites.blogs.some(item => item.id === blog.id);
 
   const handleSlideChange = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     setActiveSlide(Math.round(event.nativeEvent.contentOffset.x / pageWidth));
@@ -69,7 +73,7 @@ export function BlogDetailScreen({ blog, images, onBack }: Props) {
           <Ionicons name="arrow-back" size={22} color={colors.ink} />
         </Pressable>
         <Text style={styles.headerTitle}>{t("Blog detalı")}</Text>
-        <View style={styles.headerSpacer} />
+        <Pressable style={styles.headerButton} onPress={() => favorites.toggleBlog(blog)} disabled={!favorites.ready} accessibilityRole="button" accessibilityLabel={t(saved ? "Seçilmişlərdən çıxar" : "Seçilmişlərə əlavə et")} accessibilityState={{ selected: saved }}><Ionicons name={saved ? "heart" : "heart-outline"} size={22} color={saved ? colors.brand : colors.ink} /></Pressable>
       </View>
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>

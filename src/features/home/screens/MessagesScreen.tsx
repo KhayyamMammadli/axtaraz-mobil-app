@@ -190,7 +190,7 @@ export function MessagesScreen({ onBack, onOpenListing }: { onBack: () => void; 
 
           {menuVisible ? (
             <View style={styles.menuLayer}>
-              <Pressable style={StyleSheet.absoluteFillObject} onPress={() => setMenuVisible(false)} />
+              <Pressable style={StyleSheet.absoluteFill} onPress={() => setMenuVisible(false)} />
               <View style={styles.chatMenu}>
                 <Pressable style={styles.menuItem} onPress={() => { updateChat(activeChat.id, (chat) => ({ ...chat, favorite: !chat.favorite })); setMenuVisible(false); }}>
                   <Ionicons name={activeChat.favorite ? "heart-dislike-outline" : "heart"} size={19} color={colors.ink} /><Text style={styles.menuText}>{t(activeChat.favorite ? "Seçilmişdən çıxar" : "Seçilmiş et")}</Text>
@@ -288,7 +288,7 @@ function FilterSheet({ visible, value, onChange, onClose, onReset, onApply }: {
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.filterBackdrop}>
-        <Pressable style={StyleSheet.absoluteFillObject} onPress={onClose} />
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
         <View style={[styles.filterSheet, { paddingBottom: Math.max(24, insets.bottom + 12) }]}>
           <View style={styles.sheetHandle} />
           <View style={styles.filterTitleRow}><Text style={styles.filterTitle}>{t("Filtr")}</Text><Pressable onPress={onReset}><Text style={styles.resetText}>{t("Sıfırla")}</Text></Pressable><Pressable onPress={onClose} style={styles.closeFilter} accessibilityLabel={t("Bağla")}><Ionicons name="close" size={21} color={colors.brand} /></Pressable></View>
@@ -396,7 +396,7 @@ const styles = StyleSheet.create({
   blockedBanner: { paddingHorizontal: 18, paddingTop: 14, flexDirection: "row", justifyContent: "space-between", alignItems: "center", borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
   blockedText: { color: colors.muted, fontSize: 13 },
   unblockText: { color: colors.brand, fontWeight: "700" },
-  menuLayer: { ...StyleSheet.absoluteFillObject, zIndex: 4 },
+  menuLayer: { ...StyleSheet.absoluteFill, zIndex: 4 },
   chatMenu: { position: "absolute", top: 60, right: 18, width: 230, paddingHorizontal: 14, borderRadius: 18, backgroundColor: "#FFFFFF", elevation: 12, shadowColor: "#000000", shadowOpacity: 0.14, shadowRadius: 14, shadowOffset: { width: 0, height: 6 } },
   menuItem: { minHeight: 58, flexDirection: "row", alignItems: "center", gap: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
   menuItemLast: { borderBottomWidth: 0 },

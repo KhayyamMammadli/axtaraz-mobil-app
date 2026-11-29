@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -10,89 +12,203 @@ import {
   TextInput,
   View,
 } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { FavoriteTabIcon } from "../components/FavoriteTabIcon";
 import { Ionicons } from "@expo/vector-icons";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors } from "../../../theme/colors";
 import { useI18n } from "../../../i18n/I18nProvider";
+import { useAuthToast } from "../components/AuthToast";
+import {
+  AuthError, registerCustomer, requestPasswordReset, resetPassword, sendOtp, signIn,
+  verifyRegistration, type AuthSession,
+} from "../services/authApi";
 
-type AuthPage = "login" | "register" | "forgot";
-type Props = { onHome: () => void; onLoginSuccess: () => void };
+const rememberedPhoneKey = "axtar:remembered-login-phone";
 
-export function AuthScreen({ onHome, onLoginSuccess }: Props) {
+function maskPhone(value: string) {
+  const digits = value.replace(/\D/g, "");
+  const localDigits = (digits.length >= 12 && digits.startsWith("994") ? `0${digits.slice(3)}`
+    : digits && !digits.startsWith("0") ? `0${digits}` : digits).slice(0, 10);
+  if (!localDigits) return "";
+  if (localDigits.length <= 3) return `(${localDigits}`;
+  const subscriber = [localDigits.slice(3, 6), localDigits.slice(6, 8), localDigits.slice(8)];
+  return `(${localDigits.slice(0, 3)}) ${subscriber.filter(Boolean).join("-")}`;
+}
+
+type AuthPage = "login" | "register" | "verify" | "forgot" | "reset";
+type Props = { onHome: () => void; onFavorites: () => void; onLoginSuccess: (session: AuthSession) => void };
+
+export function AuthScreen({ onHome, onFavorites, onLoginSuccess }: Props) {
   const { t } = useI18n();
+  const showToast = useAuthToast();
   const [page, setPage] = useState<AuthPage>("login");
-  const [phone, setPhone] = useState("0501234567");
-  const [password, setPassword] = useState("axtar123");
+  const [phone, setPhone] = useState("");
+  const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [name, setName] = useState("");
   const [surname, setSurname] = useState("");
   const [email, setEmail] = useState("");
   const [otp, setOtp] = useState("");
-  const [captcha, setCaptcha] = useState(false);
   const [remember, setRemember] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
-  const [codeSent, setCodeSent] = useState(false);
+  const [pending, setPending] = useState<"submit" | "resend" | null>(null);
+  const [retryAt, setRetryAt] = useState(0);
+  const [now, setNow] = useState(Date.now);
+  const activeRequest = useRef<AbortController | null>(null);
+  const editedPhone = useRef(false);
   const insets = useSafeAreaInsets();
+  const codeRequired = page === "verify" || page === "reset";
+  const resendWait = Math.max(0, Math.ceil((retryAt - now) / 1000));
+
+  useEffect(() => {
+    let mounted = true;
+    void AsyncStorage.getItem(rememberedPhoneKey).then((savedPhone) => {
+      if (mounted && savedPhone && !editedPhone.current) {
+        setPhone(maskPhone(savedPhone));
+        setRemember(true);
+      }
+    }).catch(() => {});
+    return () => {
+      mounted = false;
+      activeRequest.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!resendWait) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(1000, retryAt - now));
+    return () => clearTimeout(timer);
+  }, [now, resendWait, retryAt]);
+
+  const changePage = (next: AuthPage) => {
+    setPage(next);
+    setPassword("");
+    setConfirmPassword("");
+    setShowPassword(false);
+    setOtp("");
+    setRetryAt(0);
+  };
+
+  const setRetryDelay = (seconds = 30) => {
+    const time = Date.now();
+    setNow(time);
+    setRetryAt(time + seconds * 1000);
+  };
 
   const goTo = (next: AuthPage) => {
-    setPage(next);
-    setCaptcha(false);
-    setCodeSent(false);
-    setOtp("");
+    if (!activeRequest.current) changePage(next);
   };
 
-  const submitLogin = () => {
-    const normalizedPhone = phone.split("").filter((character) => character >= "0" && character <= "9").join("");
-    if (normalizedPhone !== "0501234567" || password !== "axtar123") {
-      Alert.alert(t("Demo giriş"), t("Nömrə və ya şifrə yanlışdır. Demo məlumatlarından istifadə edin."));
-      return;
+  const fail = (message: string) => showToast({ tone: "error", message });
+  const succeed = (message: string) => showToast({ tone: "success", message });
+
+  const runRequest = async <T,>(
+    action: "submit" | "resend",
+    request: (signal: AbortSignal) => Promise<T>,
+    onSuccess: (result: T) => void,
+  ) => {
+    if (activeRequest.current) return;
+    Keyboard.dismiss();
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    setPending(action);
+    const timeout = setTimeout(() => {
+      if (activeRequest.current !== controller || controller.signal.aborted) return;
+      controller.abort();
+      activeRequest.current = null;
+      setPending(null);
+      fail("Sorğunun vaxtı bitdi. Yenidən cəhd edin.");
+    }, 15000);
+
+    try {
+      const result = await request(controller.signal);
+      if (!controller.signal.aborted) onSuccess(result);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (page === "login" && error instanceof AuthError && error.verificationRequired) changePage("verify");
+      fail(error instanceof AuthError ? error.message : "Bağlantı xətası baş verdi. Yenidən cəhd edin.");
+    } finally {
+      clearTimeout(timeout);
+      if (activeRequest.current === controller) {
+        activeRequest.current = null;
+        if (!controller.signal.aborted) setPending(null);
+      }
     }
-    onLoginSuccess();
   };
 
-  const submitRegister = () => {
-    if (!name.trim() || !surname.trim() || !phone.trim() || !email.trim() || !password || !confirmPassword) {
-      Alert.alert(t("Məlumatları tamamlayın"), t("Qeydiyyat üçün bütün xanaları doldurun."));
-      return;
-    }
-    if (password !== confirmPassword) {
-      Alert.alert(t("Şifrələr uyğun deyil"), t("Şifrə və təkrar şifrəni eyni daxil edin."));
-      return;
-    }
-    if (!captcha) {
-      Alert.alert(t("Təsdiq tələb olunur"), t("Davam etmək üçün “Mən robot deyiləm” seçimini edin."));
-      return;
-    }
-    Alert.alert(t("Qeydiyyat"), t("Qeydiyyat xidməti hələ backend-ə qoşulmayıb."));
+  const finishSignIn = (result: { session: AuthSession; message?: string }) => {
+    const savePhone = remember
+      ? AsyncStorage.setItem(rememberedPhoneKey, phone)
+      : AsyncStorage.removeItem(rememberedPhoneKey);
+    void savePhone.catch(() => {});
+    succeed(result.message ?? (page === "verify" ? "Mobil nömrə təsdiqləndi." : "Uğurla daxil oldunuz."));
+    onLoginSuccess(result.session);
   };
 
-  const submitForgot = () => {
-    if (!phone.trim()) {
-      Alert.alert(t("Mobil nömrə tələb olunur"), t("Şifrəni bərpa etmək üçün mobil nömrənizi daxil edin."));
-      return;
+  const submit = () => {
+    if (!/^\(0\d{2}\) \d{3}-\d{2}-\d{2}$/.test(phone)) return fail("Mobil nömrəni (050) 000-00-00 formatında daxil edin.");
+    if (codeRequired && !/^\d{6}$/.test(otp)) return fail("Altı rəqəmli təsdiq kodunu daxil edin.");
+
+    const passwordFields = { password, password_confirmation: confirmPassword };
+    switch (page) {
+      case "login":
+        if (!password) return fail("Şifrəni daxil edin.");
+        return void runRequest("submit", (signal) => signIn(phone, password, signal), finishSignIn);
+      case "verify":
+        return void runRequest("submit", (signal) => verifyRegistration(phone, otp, signal), finishSignIn);
+      case "forgot":
+        return void runRequest("submit", (signal) => requestPasswordReset(phone, signal), (result) => {
+          changePage("reset");
+          setRetryDelay(result.retryAfter);
+          succeed(result.message ?? "Təsdiq kodu göndərildi.");
+        });
+      case "register":
+      case "reset":
+        if (page === "register" && (!name.trim() || !surname.trim() || !email.trim())) {
+          return fail("Ad, soyad və e-poçt ünvanını daxil edin.");
+        }
+        if (password.length < 8) return fail("Şifrə ən azı 8 simvol olmalıdır.");
+        if (password !== confirmPassword) return fail("Şifrə və təkrar şifrəni eyni daxil edin.");
+        if (page === "reset") {
+          return void runRequest("submit", (signal) => resetPassword(phone, otp, passwordFields, signal), (message) => {
+            changePage("login");
+            succeed(message ?? "Şifrə uğurla yeniləndi.");
+          });
+        }
+        return void runRequest("submit", (signal) => registerCustomer({
+          mobile_number: phone, name: name.trim(), last_name: surname.trim(), email: email.trim(), ...passwordFields,
+        }, signal), (result) => {
+          changePage("verify");
+          if (result.failed) {
+            if (result.retryAfter) setRetryDelay(result.retryAfter);
+            fail(result.message ?? "Təsdiq kodu göndərilmədi.");
+          } else {
+            setRetryDelay(result.retryAfter);
+            succeed(result.message ?? "Qeydiyyat tamamlandı. Təsdiq kodu göndərildi.");
+          }
+        });
     }
-    if (!captcha) {
-      Alert.alert(t("Təsdiq tələb olunur"), t("Davam etmək üçün “Mən robot deyiləm” seçimini edin."));
-      return;
-    }
-    if (!codeSent) {
-      setCodeSent(true);
-      Alert.alert(t("Təsdiq kodu"), t("Demo ekran: nömrəyə göndərilən kod prosesi backend qoşulanda aktiv olacaq."));
-      return;
-    }
-    if (!otp.trim() || !password || password !== confirmPassword) {
-      Alert.alert(t("Məlumatları yoxlayın"), t("OTP kodu və uyğun yeni şifrəni daxil edin."));
-      return;
-    }
-    Alert.alert(t("Şifrə"), t("Şifrə yeniləmə xidməti hələ backend-ə qoşulmayıb."));
   };
 
-  const title = t(page === "login" ? "Xoş gəlmisiniz" : page === "register" ? "Qeydiyyat" : "Şifrəmi unutmuşam");
-  const subtitle = t(page === "login"
-    ? "Zəhmət olmasa giriş üçün məlumatları daxil edin"
-    : page === "register"
-      ? "Zəhmət olmasa qeydiyyat üçün məlumatları daxil edin"
-      : "Şifrənizi sıfırlamaq üçün mobil nömrənizi daxil edin. Nömrəyə 6 rəqəmli OTP kod göndəriləcək.");
+  const resend = () => {
+    if (resendWait) return;
+    const request = page === "reset" ? requestPasswordReset : sendOtp;
+    void runRequest("resend", (signal) => request(phone, signal), (result) => {
+      setOtp("");
+      setRetryDelay(result.retryAfter);
+      succeed(result.message ?? "Təsdiq kodu göndərildi.");
+    });
+  };
+
+  const labels = {
+    login: ["Xoş gəlmisiniz", "Zəhmət olmasa giriş üçün məlumatları daxil edin", "Daxil olun", "Giriş edilir…"],
+    register: ["Qeydiyyat", "Zəhmət olmasa qeydiyyat üçün məlumatları daxil edin", "Qeydiyyatdan keç", "Qeydiyyat aparılır…"],
+    verify: ["Mobil nömrənin təsdiqi", "SMS ilə göndərilən 6 rəqəmli kodu daxil edin.", "Nömrəni təsdiqlə", "Kod yoxlanılır…"],
+    forgot: ["Şifrəmi unutmuşam", "Şifrənizi sıfırlamaq üçün mobil nömrənizi daxil edin.", "Kod göndər", "Kod göndərilir…"],
+    reset: ["Yeni şifrə", "SMS kodunu və yeni şifrənizi daxil edin.", "Şifrəni yenilə", "Şifrə yenilənir…"],
+  };
+  const [title, subtitle, submitLabel, busyLabel] = labels[page];
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
@@ -105,13 +221,13 @@ export function AuthScreen({ onHome, onLoginSuccess }: Props) {
         >
           <View style={[styles.form, page === "login" && styles.loginForm]}>
             <View style={styles.logoMark}><View style={styles.logoCircle} /><Text style={styles.logo}>{t("axtar.az")}</Text></View>
-            <Text style={styles.heading}>{title}</Text>
-            <Text style={styles.subtitle}>{subtitle}</Text>
+            <Text style={styles.heading}>{t(title)}</Text>
+            <Text style={styles.subtitle}>{t(subtitle)}</Text>
 
             {page === "register" ? (
               <>
-                <InputField label="Ad" icon="person-outline" value={name} onChangeText={setName} placeholder={t("Adınız")} />
-                <InputField label="Soyad" icon="person-outline" value={surname} onChangeText={setSurname} placeholder={t("Soyadınız")} />
+                <InputField label="Ad" icon="person-outline" value={name} onChangeText={setName} editable={!pending} placeholder={t("Adınız")} />
+                <InputField label="Soyad" icon="person-outline" value={surname} onChangeText={setSurname} editable={!pending} placeholder={t("Soyadınız")} />
               </>
             ) : null}
 
@@ -119,34 +235,40 @@ export function AuthScreen({ onHome, onLoginSuccess }: Props) {
               label="Mobil nömrə"
               icon="call"
               value={phone}
-              onChangeText={setPhone}
+              editable={!pending && !codeRequired}
+              onChangeText={(value) => {
+                editedPhone.current = true;
+                setPhone(maskPhone(value));
+              }}
               placeholder={t("(050) 000-00-00")}
               keyboardType="phone-pad"
               autoComplete="tel"
             />
 
             {page === "register" ? (
-              <InputField label="E-poçt ünvanı" icon="mail" value={email} onChangeText={setEmail} placeholder={t("hello@mail.com")} keyboardType="email-address" autoCapitalize="none" />
+              <InputField label="E-poçt ünvanı" icon="mail" value={email} onChangeText={setEmail} editable={!pending} placeholder={t("hello@mail.com")} keyboardType="email-address" autoCapitalize="none" />
             ) : null}
 
-            {page !== "forgot" || codeSent ? (
+            {page === "login" || page === "register" || page === "reset" ? (
               <>
                 <InputField
-                  label={page === "forgot" ? "Yeni şifrə" : "Şifrə"}
+                  label={page === "reset" ? "Yeni şifrə" : "Şifrə"}
                   icon="lock-closed"
                   value={password}
                   onChangeText={setPassword}
+                  editable={!pending}
                   placeholder={t("Şifrənizi daxil edin")}
                   secureTextEntry={!showPassword}
                   rightAction={() => setShowPassword((value) => !value)}
                   rightIcon={showPassword ? "eye-off-outline" : "eye-outline"}
                 />
-                {page === "register" || (page === "forgot" && codeSent) ? (
+                {page === "register" || page === "reset" ? (
                   <InputField
                     label="Şifrənin təkrarı"
                     icon="lock-closed"
                     value={confirmPassword}
                     onChangeText={setConfirmPassword}
+                    editable={!pending}
                     placeholder={t("Şifrəni təkrar daxil edin")}
                     secureTextEntry={!showPassword}
                     rightAction={() => setShowPassword((value) => !value)}
@@ -156,29 +278,11 @@ export function AuthScreen({ onHome, onLoginSuccess }: Props) {
               </>
             ) : null}
 
-            {page === "forgot" && codeSent ? (
-              <InputField label="SMS kodu" icon="key-outline" value={otp} onChangeText={setOtp} placeholder={t("6 rəqəmli kod")} keyboardType="number-pad" />
+            {codeRequired ? (
+              <InputField label="SMS kodu" icon="key-outline" value={otp}
+                onChangeText={(value) => setOtp(value.replace(/\D/g, "").slice(0, 6))}
+                editable={!pending} placeholder={t("6 rəqəmli kod")} keyboardType="number-pad" autoComplete="one-time-code" />
             ) : null}
-
-            {page === "login" ? (
-              <View style={styles.demoHint}>
-                <Ionicons name="information-circle-outline" size={18} color={colors.action} />
-                <Text style={styles.demoHintText}>{t("Demo hesabı:")} 050 123 45 67 · axtar123</Text>
-              </View>
-            ) : (
-              <Pressable
-                onPress={() => setCaptcha((value) => !value)}
-                style={styles.captcha}
-                accessibilityRole="checkbox"
-                accessibilityState={{ checked: captcha }}
-              >
-                <View style={[styles.checkbox, captcha && styles.checkboxChecked]}>
-                  {captcha ? <Ionicons name="checkmark" size={17} color="#FFFFFF" /> : null}
-                </View>
-                <Text style={styles.captchaText}>{t("Mən robot deyiləm")}</Text>
-                <View style={styles.captchaBrand}><Ionicons name="refresh-circle" size={27} color="#4285F4" /><Text style={styles.captchaCaption}>{t("reCAPTCHA")}</Text></View>
-              </Pressable>
-            )}
 
             {page === "login" ? (
               <View style={styles.loginOptions}>
@@ -191,21 +295,37 @@ export function AuthScreen({ onHome, onLoginSuccess }: Props) {
             ) : null}
 
             <Pressable
-              onPress={page === "login" ? submitLogin : page === "register" ? submitRegister : submitForgot}
-              style={styles.submit}
+              onPress={submit}
+              disabled={Boolean(pending)}
+              accessibilityState={{ disabled: Boolean(pending), busy: pending === "submit" }}
+              style={[styles.submit, pending && styles.disabled]}
               accessibilityRole="button"
             >
-              <Text style={styles.submitText}>
-                {t(page === "login" ? "Daxil olun" : page === "register" ? "Qeydiyyatdan keç" : codeSent ? "Şifrəni yenilə" : "Kod göndər")}
-              </Text>
+              {pending === "submit" ? <ActivityIndicator size="small" color={colors.white} /> : null}
+              <Text style={styles.submitText}>{t(pending === "submit" ? busyLabel : submitLabel)}</Text>
             </Pressable>
+
+            {codeRequired ? (
+              <Pressable
+                onPress={resend}
+                disabled={Boolean(pending) || Boolean(resendWait)}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: Boolean(pending) || Boolean(resendWait), busy: pending === "resend" }}
+                style={[styles.resend, (pending || resendWait > 0) && styles.disabled]}
+              >
+                {pending === "resend" ? <ActivityIndicator size="small" color={colors.brand} /> : null}
+                <Text style={styles.linkText}>
+                  {t(pending === "resend" ? "Kod göndərilir…" : "Kodu yenidən göndər")}{resendWait ? ` (${resendWait} ${t("san.")})` : ""}
+                </Text>
+              </Pressable>
+            ) : null}
 
             <View style={styles.switchRow}>
               <Text style={styles.switchText}>
                 {page === "login" ? "Hələ də qeydiyyatdan keçməmisiniz?" : page === "register" ? "Artıq hesabınız var?" : "Hesabınız artıq mövcuddur?"}
               </Text>
-              <Pressable onPress={() => goTo(page === "register" || page === "forgot" ? "login" : "register")} style={styles.switchButton}>
-                <Text style={styles.switchButtonText}>{t(page === "register" || page === "forgot" ? "Giriş et" : "Qeydiyyat")}</Text>
+              <Pressable onPress={() => goTo(page === "login" ? "register" : "login")} style={styles.switchButton}>
+                <Text style={styles.switchButtonText}>{t(page === "login" ? "Qeydiyyat" : "Giriş et")}</Text>
               </Pressable>
             </View>
           </View>
@@ -216,7 +336,7 @@ export function AuthScreen({ onHome, onLoginSuccess }: Props) {
       </KeyboardAvoidingView>
       <View style={[styles.bottomBar, { height: 64 + insets.bottom, paddingBottom: insets.bottom }]}>
         <BottomItem icon="home" label="Ana səhifə" onPress={onHome} />
-        <BottomItem icon="heart" label="Seçilmişlər" onPress={() => Alert.alert(t("Seçilmişlər"), t("Bu bölməyə baxmaq üçün giriş edin."))} />
+        <BottomItem icon="heart" label="Seçilmişlər" onPress={onFavorites} />
         <Pressable style={styles.addButton} onPress={() => Alert.alert(t("Yeni elan"), t("Elan yerləşdirmək üçün əvvəlcə giriş edin."))} accessibilityLabel={t("Yeni elan")}>
           <Ionicons name="add" size={27} color={colors.brand} />
         </Pressable>
@@ -239,6 +359,7 @@ function InputField({
   rightIcon,
   autoComplete,
   autoCapitalize,
+  editable,
 }: {
   label: string;
   icon: keyof typeof Ionicons.glyphMap;
@@ -249,7 +370,8 @@ function InputField({
   secureTextEntry?: boolean;
   rightAction?: () => void;
   rightIcon?: keyof typeof Ionicons.glyphMap;
-  autoComplete?: "tel";
+  autoComplete?: "tel" | "one-time-code";
+  editable?: boolean;
   autoCapitalize?: "none" | "sentences";
 }) {
   const { t } = useI18n();
@@ -260,6 +382,7 @@ function InputField({
         <Ionicons name={icon} size={19} color="#98A0AE" />
         <TextInput
           value={value}
+          editable={editable}
           onChangeText={onChangeText}
           placeholder={t(placeholder)}
           placeholderTextColor="#8F96A3"
@@ -283,7 +406,7 @@ function BottomItem({ icon, label, active, onPress }: { icon: keyof typeof Ionic
   const { t } = useI18n();
   return (
     <Pressable onPress={onPress} style={styles.bottomItem} accessibilityRole="tab" accessibilityState={{ selected: active }}>
-      <Ionicons name={icon} size={20} color={active ? colors.ink : "#596477"} />
+      {icon === "heart" ? <FavoriteTabIcon color={active ? colors.ink : "#596477"} /> : <Ionicons name={icon} size={20} color={active ? colors.ink : "#596477"} />}
       <Text style={[styles.bottomLabel, active && styles.bottomLabelActive]} numberOfLines={1}>{t(label)}</Text>
     </Pressable>
   );
@@ -305,21 +428,15 @@ const styles = StyleSheet.create({
   label: { color: "#171A22", fontSize: 14, fontWeight: "600", marginBottom: 7 },
   inputWrap: { height: 52, paddingHorizontal: 13, flexDirection: "row", alignItems: "center", gap: 10, borderWidth: 1, borderColor: "#DDE1E8", borderRadius: 13, backgroundColor: "#FFFFFF" },
   input: { flex: 1, minWidth: 0, paddingVertical: 0, color: "#171A22", fontSize: 15 },
-  demoHint: { minHeight: 44, marginBottom: 18, paddingHorizontal: 12, flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 12, backgroundColor: "#EFF4FF" },
-  demoHintText: { flex: 1, color: "#35415A", fontSize: 12, lineHeight: 18 },
-  captcha: { height: 76, marginHorizontal: 20, marginTop: 2, marginBottom: 20, paddingHorizontal: 13, flexDirection: "row", alignItems: "center", gap: 11, borderWidth: 1, borderColor: "#D9D9D9", backgroundColor: "#FAFAFA", elevation: 1 },
-  checkbox: { width: 23, height: 23, borderWidth: 2, borderColor: "#596171", borderRadius: 3, backgroundColor: "#FFFFFF", alignItems: "center", justifyContent: "center" },
-  checkboxChecked: { borderColor: colors.brand, backgroundColor: colors.brand },
-  captchaText: { flex: 1, color: "#15171C", fontSize: 14, fontWeight: "500" },
-  captchaBrand: { width: 62, alignItems: "center", justifyContent: "center" },
-  captchaCaption: { color: "#555B64", fontSize: 8 },
   loginOptions: { minHeight: 38, marginTop: -3, marginBottom: 15, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 7 },
   remember: { flexDirection: "row", alignItems: "center", gap: 7 },
   smallCheckbox: { width: 19, height: 19, borderWidth: 1.5, borderColor: "#DDE1E8", borderRadius: 4, alignItems: "center", justifyContent: "center" },
   smallCheckboxChecked: { backgroundColor: colors.brand, borderColor: colors.brand },
   optionText: { color: "#303644", fontSize: 11 },
   linkText: { color: "#3764F5", fontSize: 12, fontWeight: "500" },
-  submit: { minHeight: 54, borderRadius: 28, alignItems: "center", justifyContent: "center", backgroundColor: colors.brand, marginTop: 1 },
+  submit: { flexDirection: "row", gap: 8, minHeight: 54, borderRadius: 28, alignItems: "center", justifyContent: "center", backgroundColor: colors.brand, marginTop: 1 },
+  disabled: { opacity: 0.6 },
+  resend: { flexDirection: "row", justifyContent: "center", alignItems: "center", minHeight: 44, marginTop: 10, gap: 8 },
   submitText: { color: "#FFFFFF", fontSize: 16, fontWeight: "600" },
   switchRow: { marginTop: 24, flexDirection: "row", alignItems: "center", justifyContent: "center", flexWrap: "wrap", gap: 8 },
   switchText: { color: "#596171", fontSize: 12, textAlign: "center" },

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Alert,
   Image,
@@ -18,20 +18,40 @@ import { listings, type Listing } from "../data/homeData";
 import { colors } from "../../../theme/colors";
 import { useI18n } from "../../../i18n/I18nProvider";
 
+import { SellerListingsScreen } from "./SellerListingsScreen";
+import { ListingSellerCard } from "../components/ListingSellerCard";
+import { fetchListingSeller, type ListingSeller } from "../services/productsApi";
+import { useFavorites } from "../state/FavoritesProvider";
+
 type Props = { listing: Listing; relatedListings?: Listing[]; onBack: () => void; onSelectListing: (listing: Listing) => void };
 
 export function ListingDetailScreen({ listing, relatedListings: allListings, onBack, onSelectListing }: Props) {
   const { t } = useI18n();
+  const [sellerVisible, setSellerVisible] = useState(false);
   const [galleryVisible, setGalleryVisible] = useState(false);
-  const [favorite, setFavorite] = useState(false);
+  const favorites = useFavorites();
+  const favorite = favorites.listings.some(item => item.id === listing.id);
   const [descriptionExpanded, setDescriptionExpanded] = useState(false);
-  const [phoneExpanded, setPhoneExpanded] = useState(false);
-  const [hoursExpanded, setHoursExpanded] = useState(false);
+  const [sellerResult, setSellerResult] = useState<{ listingId: string; seller: ListingSeller } | null>(null);
+  const [sellerLoading, setSellerLoading] = useState(true);
+  const [sellerFailed, setSellerFailed] = useState(false);
+  const [sellerRetry, setSellerRetry] = useState(0);
+  const seller = sellerResult?.listingId === listing.id ? sellerResult.seller : null;
+  useEffect(() => {
+    const controller = new AbortController();
+    setSellerLoading(true);
+    setSellerFailed(false);
+    void fetchListingSeller(listing.id, controller.signal).then(value => {
+      if (!controller.signal.aborted) setSellerResult({ listingId: listing.id, seller: value });
+    }).catch(() => { if (!controller.signal.aborted) setSellerFailed(true); })
+      .finally(() => { if (!controller.signal.aborted) setSellerLoading(false); });
+    return () => controller.abort();
+  }, [listing.id, sellerRetry]);
   const [moreVisible, setMoreVisible] = useState(false);
   const insets = useSafeAreaInsets();
   const galleryImages = listing.images?.length ? listing.images : [listing.image];
   const related = (allListings ?? listings).filter((item) => item.id !== listing.id).slice(0, 2);
-  const phoneNumber = listing.phone ?? (listing.slug ? "" : "+994 55 245 89 79");
+  const phoneNumber = seller?.phone || listing.phone || "";
   const phoneUri = phoneNumber.replace(/[^\d+]/g, "");
   const callSeller = () => phoneUri ? openUrl(`tel:${phoneUri}`) : Alert.alert(t("Telefon nömrəsi mövcud deyil"));
   const messageSeller = () => phoneUri ? openUrl(`sms:${phoneUri}`) : Alert.alert(t("Telefon nömrəsi mövcud deyil"));
@@ -51,6 +71,8 @@ export function ListingDetailScreen({ listing, relatedListings: allListings, onB
       Alert.alert(t("Paylaşmaq mümkün olmadı"), t("Bir az sonra yenidən yoxlayın."));
     }
   };
+
+  if (sellerVisible && seller?.id) return <SellerListingsScreen seller={seller} phone={phoneNumber} onBack={() => setSellerVisible(false)} />;
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
@@ -81,7 +103,7 @@ export function ListingDetailScreen({ listing, relatedListings: allListings, onB
             <Image source={{ uri: listing.image }} style={styles.heroImage} resizeMode="cover" />
           </Pressable>
           <View style={styles.imageCount}><Ionicons name="images-outline" size={14} color="#FFFFFF" /><Text style={styles.imageCountText}>1 / {galleryImages.length}</Text></View>
-          <Pressable onPress={() => setFavorite((value) => !value)} style={styles.heroFavorite} accessibilityLabel={t("Seçilmişlərə əlavə et")}>
+          <Pressable disabled={!favorites.ready || favorites.listingPending} onPress={() => void favorites.toggleListing(listing)} style={styles.heroFavorite} accessibilityLabel={t("Seçilmişlərə əlavə et")}>
             <Ionicons name={favorite ? "heart" : "heart-outline"} size={22} color={favorite ? colors.brand : colors.ink} />
           </Pressable>
         </View>
@@ -119,25 +141,7 @@ export function ListingDetailScreen({ listing, relatedListings: allListings, onB
           <Stat icon="pricetag-outline" value={listing.id} label="elan №" />
         </View>
 
-        <View style={styles.card}>
-          <Text style={styles.sectionTitle}>{t("Əlaqə məlumatları")}</Text>
-          <Pressable onPress={callSeller} style={styles.contactRow}>
-            <View style={[styles.contactIcon, { backgroundColor: "#EAF8F0" }]}><Ionicons name="call" size={19} color="#159B64" /></View>
-            <View style={styles.contactCopy}><Text style={styles.contactLabel}>{t("Telefon")}</Text><Text style={styles.contactValue}>{phoneExpanded ? phoneNumber || t("Telefon nömrəsi mövcud deyil") : phoneNumber ? t("Nömrəni göstər") : t("Telefon nömrəsi mövcud deyil")}</Text></View>
-            <Ionicons name={phoneExpanded ? "eye-off-outline" : "eye-outline"} size={20} color={colors.muted} />
-          </Pressable>
-          <Pressable onPress={() => setPhoneExpanded((value) => !value)} style={styles.revealTap} disabled={!phoneNumber}><Text style={styles.moreText}>{phoneExpanded ? "Nömrəni gizlət" : "Telefon nömrəsini göstər"}</Text></Pressable>
-          <Pressable onPress={() => setHoursExpanded((value) => !value)} style={[styles.contactRow, styles.rowDivider]}>
-            <View style={[styles.contactIcon, { backgroundColor: "#F2F4F7" }]}><Ionicons name="time-outline" size={20} color={colors.ink} /></View>
-            <View style={styles.contactCopy}><Text style={styles.contactLabel}>{t("İş saatları")}</Text><Text style={styles.contactValue}>{t("Həftə içi · 09:00–18:00")}</Text>{hoursExpanded ? <Text style={styles.hoursHint}>{t("Şənbə 10:00–16:00 · Bazar bağlıdır")}</Text> : null}</View>
-            <Ionicons name={hoursExpanded ? "chevron-up" : "chevron-down"} size={19} color={colors.muted} />
-          </Pressable>
-        </View>
-
-        {!listing.slug ? <View style={styles.card}>
-          <View style={styles.ownerTop}><View style={styles.ownerAvatar}><Ionicons name="person" size={22} color={colors.brand} /></View><View style={styles.ownerCopy}><Text style={styles.ownerName}>{t("Alpha Alpha")}</Text><Text style={styles.metaText}>{t("Axtar.az üzvü")}</Text></View><Pressable style={styles.followButton} onPress={() => Alert.alert(t("İzlə"), t("İzləmək üçün hesabınıza daxil olun."))}><Text style={styles.followText}>{t("İzlə")}</Text></Pressable></View>
-          <View style={styles.ownerActions}><Text style={styles.metaText}>{t("Digər elanlar: 4")}</Text><Pressable onPress={() => Alert.alert(t("Elanlar"), t("İstifadəçinin digər elanları açılacaq."))}><Text style={styles.moreText}>{t("Hamısına bax")}</Text></Pressable></View>
-        </View> : null}
+        <ListingSellerCard key={listing.id} seller={seller} phone={phoneNumber} loading={sellerLoading} failed={sellerFailed} onRetry={() => setSellerRetry(value => value + 1)} onCall={callSeller} onOpenSeller={() => setSellerVisible(true)} />
 
         <Pressable onPress={() => openUrl(`https://maps.google.com/?q=${encodeURIComponent(listing.location)}`)} style={styles.mapCard}>
           <View style={styles.mapPattern}><Ionicons name="location" size={31} color={colors.brand} /></View>
@@ -156,7 +160,7 @@ export function ListingDetailScreen({ listing, relatedListings: allListings, onB
         <Pressable onPress={messageSeller} style={styles.messageButton}><Ionicons name="chatbubble" size={18} color={colors.brand} /><Text style={styles.messageText}>{t("Mesaj yaz")}</Text></Pressable>
       </View>
 
-      <GalleryViewerModal visible={galleryVisible} images={galleryImages} onClose={() => setGalleryVisible(false)} onCall={callSeller} isFavorite={favorite} onToggleFavorite={() => setFavorite((value) => !value)} />
+      <GalleryViewerModal visible={galleryVisible} images={galleryImages} onClose={() => setGalleryVisible(false)} onCall={callSeller} isFavorite={favorite} onToggleFavorite={() => favorites.toggleListing(listing)} />
       {moreVisible ? <View style={styles.sheetBackdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={() => setMoreVisible(false)} />
         <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 14) }]}>
@@ -220,21 +224,6 @@ const styles = StyleSheet.create({
   stat: { alignItems: "center", gap: 3 },
   statValue: { color: colors.ink, fontSize: 12, fontWeight: "800" },
   statLabel: { color: colors.muted, fontSize: 9 },
-  contactRow: { minHeight: 63, flexDirection: "row", alignItems: "center", gap: 11, marginTop: 8 },
-  contactIcon: { width: 38, height: 38, borderRadius: 12, alignItems: "center", justifyContent: "center" },
-  contactCopy: { flex: 1 },
-  contactLabel: { color: colors.muted, fontSize: 11 },
-  contactValue: { color: colors.ink, fontSize: 14, fontWeight: "700", marginTop: 2 },
-  revealTap: { alignSelf: "flex-start", paddingLeft: 49, paddingBottom: 8 },
-  hoursHint: { color: colors.muted, fontSize: 11, marginTop: 4 },
-  rowDivider: { borderTopWidth: 1, borderTopColor: "#EEF0F3", paddingTop: 8 },
-  ownerTop: { flexDirection: "row", alignItems: "center", gap: 11 },
-  ownerAvatar: { width: 43, height: 43, borderRadius: 23, alignItems: "center", justifyContent: "center", backgroundColor: "#FFF0F1" },
-  ownerCopy: { flex: 1 },
-  ownerName: { color: colors.ink, fontSize: 14, fontWeight: "800" },
-  followButton: { minWidth: 70, height: 34, alignItems: "center", justifyContent: "center", borderRadius: 10, borderWidth: 1, borderColor: colors.brand },
-  followText: { color: colors.brand, fontSize: 12, fontWeight: "700" },
-  ownerActions: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderColor: "#EEF0F3" },
   mapCard: { marginHorizontal: 13, marginTop: 12, padding: 12, borderRadius: 15, backgroundColor: "#FFFFFF", flexDirection: "row", alignItems: "center", gap: 12, borderWidth: 1, borderColor: "#E9EBEF" },
   mapPattern: { width: 52, height: 52, borderRadius: 12, backgroundColor: "#EAF0E9", alignItems: "center", justifyContent: "center" },
   mapCopy: { flex: 1, gap: 4 },
@@ -248,7 +237,7 @@ const styles = StyleSheet.create({
   callText: { color: "#FFFFFF", fontSize: 16, fontWeight: "800" },
   messageButton: { flex: 1, minHeight: 52, borderRadius: 14, borderWidth: 1.5, borderColor: colors.brand, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 9, backgroundColor: "#FFFFFF" },
   messageText: { color: colors.brand, fontSize: 16, fontWeight: "800" },
-  sheetBackdrop: { ...StyleSheet.absoluteFillObject, zIndex: 5, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.35)" },
+  sheetBackdrop: { ...StyleSheet.absoluteFill, zIndex: 5, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.35)" },
   sheet: { paddingHorizontal: 18, paddingTop: 10, borderTopLeftRadius: 22, borderTopRightRadius: 22, backgroundColor: "#FFFFFF" },
   sheetHandle: { alignSelf: "center", width: 38, height: 4, borderRadius: 3, backgroundColor: "#D3D6DC", marginBottom: 14 },
   sheetTitle: { color: colors.ink, fontSize: 17, fontWeight: "800", marginBottom: 8 },

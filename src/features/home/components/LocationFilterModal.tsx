@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Dimensions,
+  ActivityIndicator,
+  Keyboard,
+  KeyboardAvoidingView,
+  Platform,
   Modal,
   Pressable,
   ScrollView,
@@ -8,34 +11,15 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors } from "../../../theme/colors";
 import { useI18n } from "../../../i18n/I18nProvider";
 
-const regions = [
-  "Ağcabədi", "Ağdam", "Ağdaş", "Ağdərə", "Ağstafa", "Ağsu", "Astara",
-  "Bakı", "Balakən", "Beyləqan", "Bərdə", "Biləsuvar", "Cəbrayıl",
-  "Cəlilabad", "Daşkəsən", "Füzuli", "Gədəbəy", "Goranboy", "Göyçay",
-  "Göygöl", "Hacıqabul", "Xaçmaz", "Xankəndi", "Xızı", "Xocalı",
-  "Xocavənd", "İmişli", "İsmayıllı", "Kəlbəcər", "Kəngərli", "Kürdəmir",
-  "Laçın", "Lerik", "Lənkəran", "Masallı", "Mingəçevir", "Naftalan",
-  "Naxçıvan", "Neftçala", "Oğuz", "Ordubad", "Qəbələ", "Qax", "Qazax",
-  "Qobustan", "Quba", "Qubadlı", "Qusar", "Saatlı", "Sabirabad", "Şabran",
-  "Şahbuz", "Şəki", "Şəmkir", "Şərur", "Şirvan", "Siyəzən", "Sumqayıt",
-  "Şuşa", "Tərtər", "Tovuz", "Ucar", "Yardımlı", "Yevlax", "Zaqatala",
-  "Zəngilan", "Zərdab",
-];
-
-const metroStations = [
-  "28 May", "Gənclik", "Nəriman Nərimanov", "Ulduz", "Koroğlu",
-  "Qara Qarayev", "Neftçilər", "Xalqlar Dostluğu", "Əhmədli",
-  "Həzi Aslanov", "Cəfər Cabbarlı", "Sahil", "İçərişəhər", "Nizami",
-  "Elmlər Akademiyası", "İnşaatçılar", "20 Yanvar", "Memar Əcəmi",
-  "Nəsimi", "Azadlıq prospekti", "Dərnəgül", "8 Noyabr",
-  "Avtovağzal", "Xocəsən",
-];
+import type { Place } from "../services/placesApi";
+import { usePlaces } from "../state/usePlaces";
 
 function normalize(value: string) {
   return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[ıİ]/g, "i").replace(/ə/g, "e").toLocaleLowerCase();
@@ -43,10 +27,10 @@ function normalize(value: string) {
 
 type LocationFilterModalProps = {
   visible: boolean;
-  selectedRegions: string[];
-  selectedMetros: string[];
+  selectedRegions: Place[];
+  selectedMetros: Place[];
   onClose: () => void;
-  onApply: (selectedRegions: string[], selectedMetros: string[]) => void;
+  onApply: (selectedRegions: Place[], selectedMetros: Place[]) => void;
 };
 
 export function LocationFilterModal({
@@ -58,43 +42,45 @@ export function LocationFilterModal({
 }: LocationFilterModalProps) {
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
   const [view, setView] = useState<"regions" | "metros">("regions");
   const [regionSearch, setRegionSearch] = useState("");
   const [metroSearch, setMetroSearch] = useState("");
-  const [draftRegions, setDraftRegions] = useState<string[]>(selectedRegions);
-  const [draftMetros, setDraftMetros] = useState<string[]>(selectedMetros);
+  const [draftRegions, setDraftRegions] = useState<Place[]>(selectedRegions);
+  const [draftMetros, setDraftMetros] = useState<Place[]>(selectedMetros);
 
   useEffect(() => {
     if (!visible) return;
     setView("regions");
-    setRegionSearch(selectedRegions.length === 1 && selectedRegions[0] === "Bakı" ? "baki" : "");
+    setRegionSearch("");
     setMetroSearch("");
     setDraftRegions(selectedRegions);
     setDraftMetros(selectedMetros);
   }, [visible, selectedRegions, selectedMetros]);
 
-  const visibleRegions = useMemo(() => {
-    const query = normalize(regionSearch.trim());
-    return regions.filter((region) => normalize(region).includes(query));
-  }, [regionSearch]);
+  const baku = draftRegions.find((region) => normalize(region.title) === "baki");
+  const cities = usePlaces(visible, null);
+  const subways = usePlaces(visible && view === "metros" && Boolean(baku), baku?.id ?? null);
+  const visibleRegions = cities.places.filter((region) => normalize(region.title).includes(normalize(regionSearch.trim())));
+  const visibleMetros = subways.places.filter((station) => normalize(station.title).includes(normalize(metroSearch.trim())));
 
-  const visibleMetros = useMemo(() => {
-    const query = normalize(metroSearch.trim());
-    return metroStations.filter((station) => normalize(station).includes(query));
-  }, [metroSearch]);
-
-  const toggleRegion = (region: string) => {
-    const removingSelectedRegion = draftRegions.includes(region);
-    setDraftRegions((current) => current.includes(region)
-      ? current.filter((item) => item !== region)
-      : [...current, region]);
-    if (region === "Bakı" && removingSelectedRegion) setDraftMetros([]);
-    if (region === "Bakı" && !removingSelectedRegion && !regionSearch.trim()) setRegionSearch("baki");
+  const openMetros = () => {
+    Keyboard.dismiss();
+    setMetroSearch("");
+    setView("metros");
   };
 
-  const toggleMetro = (station: string) => {
-    setDraftMetros((current) => current.includes(station)
-      ? current.filter((item) => item !== station)
+  const toggleRegion = (region: Place) => {
+    const checked = draftRegions.some((item) => item.id === region.id);
+    setDraftRegions(checked ? draftRegions.filter((item) => item.id !== region.id) : [...draftRegions, region]);
+    if (normalize(region.title) !== "baki") return;
+    if (checked) setDraftMetros([]);
+    else openMetros();
+  };
+
+  const toggleMetro = (station: Place) => {
+    setDraftMetros((current) => current.some((item) => item.id === station.id)
+      ? current.filter((item) => item.id !== station.id)
       : [...current, station]);
   };
 
@@ -113,20 +99,33 @@ export function LocationFilterModal({
   const metroSummary = draftMetros.length === 0
     ? t("Fərqi yoxdur")
     : draftMetros.length === 1
-      ? draftMetros[0]
+      ? draftMetros[0].title
       : draftMetros.length + " " + t("seçildi");
 
   return (
     <Modal
       visible={visible}
       transparent
-      animationType="fade"
+      animationType="slide"
       statusBarTranslucent
-      onRequestClose={onClose}
+      navigationBarTranslucent
+      onRequestClose={view === "metros" ? () => setView("regions") : onClose}
     >
-      <View style={styles.backdrop}>
+      <KeyboardAvoidingView style={styles.backdrop} behavior={Platform.OS === "ios" ? "padding" : undefined}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityRole="button" accessibilityLabel={t("Bağla")} />
-        <View style={[styles.card, { maxHeight: Dimensions.get("window").height * 0.86, paddingBottom: Math.max(insets.bottom, 14) }]}>
+        <View accessibilityViewIsModal style={[styles.card, { height: height * 0.78, paddingBottom: Math.max(insets.bottom, 12) }]}>
+          <View style={styles.handle} />
+          <View style={styles.sheetHeader}>
+            {view === "metros" ? (
+              <Pressable onPress={() => setView("regions")} style={styles.headerButton} accessibilityRole="button" accessibilityLabel={t("Geri")}>
+                <Ionicons name="arrow-back" size={21} color={colors.ink} />
+              </Pressable>
+            ) : null}
+            <Text accessibilityRole="header" style={styles.sheetTitle}>{t(view === "metros" ? "Metro" : "Bölgələr")}</Text>
+            <Pressable onPress={onClose} style={styles.headerButton} accessibilityRole="button" accessibilityLabel={t("Bağla")}>
+              <Ionicons name="close" size={22} color={colors.ink} />
+            </Pressable>
+          </View>
           {view === "regions" ? (
             <>
               <View style={styles.searchBox}>
@@ -149,15 +148,15 @@ export function LocationFilterModal({
               </View>
 
               <ScrollView
-                style={styles.regionList}
+                style={styles.list}
                 keyboardShouldPersistTaps="handled"
                 showsVerticalScrollIndicator={false}
               >
                 {visibleRegions.map((region) => {
-                  const checked = draftRegions.includes(region);
+                  const checked = draftRegions.some((item) => item.id === region.id);
                   return (
                     <Pressable
-                      key={region}
+                      key={region.id}
                       onPress={() => toggleRegion(region)}
                       style={[styles.regionRow, checked && styles.regionRowChecked]}
                       accessibilityRole="checkbox"
@@ -166,18 +165,19 @@ export function LocationFilterModal({
                       <View style={[styles.regionCheck, checked && styles.regionCheckChecked]}>
                         {checked ? <Ionicons name="checkmark" size={20} color={colors.white} /> : null}
                       </View>
-                      <Text style={styles.regionLabel}>{region}</Text>
+                      <Text style={styles.regionLabel}>{region.title}</Text>
                     </Pressable>
                   );
                 })}
-                {visibleRegions.length === 0 ? <Text style={styles.emptyText}>{t("Bölgə tapılmadı")}</Text> : null}
+                {cities.loading ? <ActivityIndicator style={styles.emptyText} color={colors.brand} /> : cities.failed ? (
+                  <Pressable onPress={cities.retry} accessibilityRole="button" style={styles.retry}>
+                    <Text style={styles.emptyText}>{t("Bölgələri yükləmək alınmadı")} · {t("Yenidən yoxla")}</Text>
+                  </Pressable>
+                ) : visibleRegions.length === 0 ? <Text style={styles.emptyText}>{t("Bölgə tapılmadı")}</Text> : null}
 
-                {draftRegions.includes("Bakı") ? (
+                {baku ? (
                   <Pressable
-                    onPress={() => {
-                      setMetroSearch("");
-                      setView("metros");
-                    }}
+                    onPress={openMetros}
                     style={styles.metroRow}
                     accessibilityRole="button"
                   >
@@ -191,20 +191,6 @@ export function LocationFilterModal({
             </>
           ) : (
             <>
-              <View style={styles.metroHeader}>
-                <Pressable
-                  onPress={() => {
-                    setView("regions");
-                    setMetroSearch("");
-                  }}
-                  style={styles.backButton}
-                  accessibilityRole="button"
-                  accessibilityLabel={t("Geri")}
-                >
-                  <Ionicons name="arrow-back" size={21} color={colors.ink} />
-                  <Text style={styles.backLabel}>{t("Geri")}</Text>
-                </Pressable>
-              </View>
               <View style={styles.searchBox}>
                 <Ionicons name="search" size={20} color={colors.muted} />
                 <TextInput
@@ -225,15 +211,15 @@ export function LocationFilterModal({
               </View>
 
               <ScrollView
-                style={styles.metroList}
+                style={styles.list}
                 keyboardShouldPersistTaps="handled"
                 showsVerticalScrollIndicator={false}
               >
                 {visibleMetros.map((station) => {
-                  const checked = draftMetros.includes(station);
+                  const checked = draftMetros.some((item) => item.id === station.id);
                   return (
                     <Pressable
-                      key={station}
+                      key={station.id}
                       onPress={() => toggleMetro(station)}
                       style={styles.metroStationRow}
                       accessibilityRole="checkbox"
@@ -242,11 +228,15 @@ export function LocationFilterModal({
                       <View style={[styles.stationCheck, checked && styles.stationCheckChecked]}>
                         {checked ? <Ionicons name="checkmark" size={16} color={colors.white} /> : null}
                       </View>
-                      <Text style={styles.stationLabel}>{station}</Text>
+                      <Text style={styles.stationLabel}>{station.title}</Text>
                     </Pressable>
                   );
                 })}
-                {visibleMetros.length === 0 ? <Text style={styles.emptyText}>{t("Metro tapılmadı")}</Text> : null}
+                {subways.loading ? <ActivityIndicator style={styles.emptyText} color={colors.brand} /> : subways.failed ? (
+                  <Pressable onPress={subways.retry} accessibilityRole="button" style={styles.retry}>
+                    <Text style={styles.emptyText}>{t("Metroları yükləmək alınmadı")} · {t("Yenidən yoxla")}</Text>
+                  </Pressable>
+                ) : visibleMetros.length === 0 ? <Text style={styles.emptyText}>{t("Metro tapılmadı")}</Text> : null}
               </ScrollView>
             </>
           )}
@@ -264,35 +254,36 @@ export function LocationFilterModal({
             </Pressable>
           </View>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 12, paddingVertical: 18, backgroundColor: "rgba(20, 24, 34, 0.28)" },
-  card: { width: "100%", maxWidth: 560, paddingHorizontal: 14, paddingTop: 22, borderRadius: 24, backgroundColor: colors.white, shadowColor: "#141824", shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.15, shadowRadius: 24, elevation: 18 },
+  backdrop: { flex: 1, alignItems: "center", justifyContent: "flex-end", backgroundColor: "rgba(20, 24, 34, 0.4)" },
+  card: { width: "100%", maxWidth: 560, flexShrink: 1, paddingHorizontal: 16, paddingTop: 8, borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: colors.white },
+  handle: { alignSelf: "center", width: 36, height: 4, borderRadius: 2, backgroundColor: "#D3D7DE" },
+  sheetHeader: { minHeight: 52, flexDirection: "row", alignItems: "center", gap: 8 },
+  sheetTitle: { flex: 1, color: colors.ink, fontSize: 19, fontWeight: "800" },
+  headerButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   searchBox: { height: 46, marginBottom: 6, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 10, borderRadius: 14, borderWidth: 1, borderColor: "#E0E3E8", backgroundColor: colors.white },
   searchInput: { flex: 1, minWidth: 0, height: "100%", paddingVertical: 0, color: colors.ink, fontSize: 15 },
-  regionList: { maxHeight: Dimensions.get("window").height * 0.52, flexGrow: 0 },
-  regionRow: { minHeight: 58, paddingHorizontal: 10, flexDirection: "row", alignItems: "center", gap: 18, borderRadius: 10 },
+  list: { flex: 1 },
+  regionRow: { minHeight: 49, paddingHorizontal: 9, flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 10 },
   regionRowChecked: { backgroundColor: "#F6F7F9" },
-  regionCheck: { width: 30, height: 30, alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: "#C4CAD3", borderRadius: 9, backgroundColor: colors.white },
+  regionCheck: { width: 23, height: 23, alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: "#C4CAD3", borderRadius: 7, backgroundColor: colors.white },
   regionCheckChecked: { borderColor: colors.brand, backgroundColor: colors.brand },
-  regionLabel: { color: colors.ink, fontSize: 20, fontWeight: "500" },
+  regionLabel: { color: colors.ink, fontSize: 16, fontWeight: "500" },
   metroRow: { minHeight: 62, marginTop: 5, paddingHorizontal: 10, flexDirection: "row", alignItems: "center", gap: 10, borderTopWidth: 1, borderTopColor: colors.line },
   metroLabel: { flex: 1, color: colors.ink, fontSize: 18, fontWeight: "500" },
   metroSummary: { maxWidth: "35%", color: colors.muted, fontSize: 15, fontWeight: "500" },
-  metroHeader: { minHeight: 48, justifyContent: "center", marginBottom: 5 },
-  backButton: { alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6 },
-  backLabel: { color: colors.ink, fontSize: 18, fontWeight: "600" },
-  metroList: { maxHeight: Dimensions.get("window").height * 0.52, flexGrow: 0 },
   metroStationRow: { minHeight: 38, paddingHorizontal: 4, flexDirection: "row", alignItems: "center", gap: 10 },
   stationCheck: { width: 17, height: 17, borderWidth: 1.5, borderColor: "#7B7F86", borderRadius: 2, alignItems: "center", justifyContent: "center" },
   stationCheckChecked: { borderColor: colors.brand, backgroundColor: colors.brand },
   stationLabel: { color: colors.ink, fontSize: 15 },
+  retry: { minHeight: 44, justifyContent: "center" },
   emptyText: { paddingVertical: 18, color: colors.muted, fontSize: 14, textAlign: "center" },
-  actions: { flexDirection: "row", gap: 20, marginTop: 14, paddingHorizontal: 1 },
+  actions: { flexDirection: "row", gap: 12, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
   resetButton: { flex: 1, height: 42, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "#D3D7DE", borderRadius: 11, backgroundColor: colors.white },
   resetText: { color: colors.ink, fontSize: 15, fontWeight: "700" },
   applyButton: { flex: 1, height: 42, alignItems: "center", justifyContent: "center", borderRadius: 11, backgroundColor: colors.brand },

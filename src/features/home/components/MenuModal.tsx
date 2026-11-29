@@ -2,18 +2,18 @@ import { useEffect, useRef, useState } from "react";
 import {
   Alert,
   Linking,
+  Image,
   Modal,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
-  type ViewStyle,
+  type ScrollViewInstance,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useI18n } from "../../../i18n/I18nProvider";
-import { LanguagePicker } from "../../../i18n/LanguagePicker";
 import { colors } from "../../../theme/colors";
 
 type MenuPage = "menu" | "about" | "rules";
@@ -43,7 +43,8 @@ type Props = {
 export function MenuModal({ visible, onClose }: Props) {
   const { t } = useI18n();
   const [page, setPage] = useState<MenuPage>("menu");
-  const scrollRef = useRef<ScrollView | null>(null);
+  const scrollRef = useRef<ScrollViewInstance | null>(null);
+  const contactY = useRef(0);
 
   useEffect(() => {
     if (visible) {
@@ -54,7 +55,7 @@ export function MenuModal({ visible, onClose }: Props) {
 
   const openContact = () => {
     setPage("menu");
-    requestAnimationFrame(() => scrollRef.current?.scrollTo({ y: 300, animated: true }));
+    requestAnimationFrame(() => scrollRef.current?.scrollTo({ y: contactY.current, animated: true }));
   };
 
   const openUrl = async (url: string) => {
@@ -75,9 +76,7 @@ export function MenuModal({ visible, onClose }: Props) {
       <SafeAreaView style={styles.safeArea} edges={["top", "bottom"]}>
         <View style={styles.header}>
           {page === "menu" ? (
-            <Text accessibilityLabel={t("Axtar.az")} style={styles.wordmark}>
-              axtar.az
-            </Text>
+            <View style={styles.wordmark}><Image source={require("../../../../assets/images/menu/logo.jpeg")} style={styles.logo} resizeMode="contain" accessibilityLabel="Axtar.az" /></View>
           ) : (
             <Pressable
               accessibilityRole="button"
@@ -91,7 +90,6 @@ export function MenuModal({ visible, onClose }: Props) {
           {page !== "menu" ? (
             <Text style={styles.pageTitle}>{t(pageContent[page].title)}</Text>
           ) : null}
-          <LanguagePicker />
           <Pressable
             onPress={onClose}
             style={styles.closeButton}
@@ -120,7 +118,6 @@ export function MenuModal({ visible, onClose }: Props) {
                 >
                   <Ionicons name={item.icon} size={24} color="#C6CBD3" />
                   <Text style={styles.navigationLabel}>{t(item.title)}</Text>
-                  <Ionicons name="chevron-forward" size={18} color="#C6CBD3" />
                 </Pressable>
               ))}
               <Pressable
@@ -130,13 +127,12 @@ export function MenuModal({ visible, onClose }: Props) {
               >
                 <Ionicons name="call" size={24} color="#C6CBD3" />
                 <Text style={styles.navigationLabel}>{t("Əlaqə")}</Text>
-                <Ionicons name="chevron-forward" size={18} color="#C6CBD3" />
               </Pressable>
             </View>
 
             <View style={styles.separator} />
 
-            <View style={styles.contactList}>
+            <View style={styles.contactList} onLayout={event => { contactY.current = event.nativeEvent.layout.y; }}>
               <ContactRow
                 icon="at"
                 label="Email:"
@@ -164,20 +160,15 @@ export function MenuModal({ visible, onClose }: Props) {
             <View style={styles.socialSection}>
               <Text style={styles.sectionLabel}>{t("Sosial şəbəkələr")}</Text>
               <View style={styles.socialRow}>
-                <SocialIcon name="logo-facebook" color="#1687E8" label="Facebook" />
-                <SocialIcon name="logo-instagram" color="#D94282" label="Instagram" />
-                <SocialIcon name="logo-linkedin" color="#0A66C2" label="LinkedIn" />
-                <SocialIcon name="logo-whatsapp" color="#2FBE63" label="WhatsApp" />
+                <Image source={require("../../../../assets/images/menu/Facebook.png")} style={styles.socialIcon} accessibilityLabel="Facebook" />
+                <Image source={require("../../../../assets/images/menu/Instagram.png")} style={styles.socialIcon} accessibilityLabel="Instagram" />
+                <Image source={require("../../../../assets/images/menu/Linkedin.png")} style={styles.socialIcon} accessibilityLabel="LinkedIn" />
+                <Image source={require("../../../../assets/images/menu/WhatsApp.png")} style={styles.socialIcon} accessibilityLabel="WhatsApp" />
               </View>
             </View>
 
             <View style={styles.paymentSection}>
-              <PaymentMark label=" Pay" style={styles.applePay} />
-              <PaymentMark label="stripe" style={styles.stripe} />
-              <PaymentMark label="AMEX" style={styles.amex} />
-              <PaymentMark label="amazon pay" style={styles.amazonPay} />
-              <PaymentMark label="●●" style={styles.mastercard} />
-              <PaymentMark label="VISA" style={styles.visa} />
+              <Image source={require("../../../../assets/images/menu/payment-item.png")} style={styles.paymentImage} resizeMode="contain" accessibilityLabel={t("Ödəniş üsulları")} />
             </View>
 
             <Text style={styles.copyright}>{t("© Müəllif hüquqları qorunur ©2025")}</Text>
@@ -226,77 +217,45 @@ function ContactRow({
         <Text style={styles.contactLabel}>{t(label)}</Text>
         <Text style={styles.contactValue}>{value}</Text>
       </View>
-      <Ionicons name="chevron-forward" size={16} color="#C6CBD3" />
     </Pressable>
-  );
-}
-
-function SocialIcon({
-  name,
-  color,
-  label,
-}: {
-  name: keyof typeof Ionicons.glyphMap;
-  color: string;
-  label: string;
-}) {
-  const { t } = useI18n();
-  return (
-    <View style={styles.socialItem} accessibilityLabel={t(label)}>
-      <Ionicons name={name} size={27} color={color} />
-    </View>
-  );
-}
-
-function PaymentMark({ label, style }: { label: string; style: ViewStyle }) {
-  return (
-    <View style={[styles.paymentMark, style]}>
-      <Text style={styles.paymentText}>{label}</Text>
-    </View>
   );
 }
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: "#FFFFFF" },
   header: {
-    minHeight: 72,
+    minHeight: 90,
     paddingHorizontal: 20,
     flexDirection: "row",
     alignItems: "center",
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.line,
   },
-  wordmark: { flex: 1, color: colors.brand, fontSize: 26, fontWeight: "900", letterSpacing: -1.3 },
+  wordmark: { flex: 1 },
+  logo: { width: 130, height: 34 },
   pageTitle: { flex: 1, marginLeft: 14, color: colors.ink, fontSize: 16, fontWeight: "800" },
   backButton: { width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center", backgroundColor: colors.soft },
-  closeButton: { width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center", backgroundColor: colors.soft },
+  closeButton: { width: 50, height: 50, borderRadius: 25, alignItems: "center", justifyContent: "center", backgroundColor: "#F3F4F6" },
   scroll: { flex: 1 },
   scrollContent: { paddingBottom: 12 },
-  navigation: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 14 },
-  navigationRow: { minHeight: 56, flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: 10, borderRadius: 12 },
-  navigationLabel: { flex: 1, color: colors.ink, fontSize: 16, fontWeight: "600", letterSpacing: -0.2 },
+  navigation: { paddingHorizontal: 25, paddingTop: 24, paddingBottom: 24 },
+  navigationRow: { minHeight: 55, flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: 10, borderRadius: 12 },
+  navigationLabel: { flex: 1, color: colors.ink, fontSize: 18, fontWeight: "800", letterSpacing: -0.2 },
   pressed: { backgroundColor: colors.soft },
   separator: { height: StyleSheet.hairlineWidth, backgroundColor: colors.line, marginHorizontal: 18 },
-  contactList: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 10 },
-  contactRow: { minHeight: 64, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 6, borderRadius: 12 },
+  contactList: { paddingHorizontal: 25, paddingTop: 12, paddingBottom: 12 },
+  contactRow: { minHeight: 68, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 6, borderRadius: 12 },
   contactIcon: { width: 30, alignItems: "center" },
   contactCopy: { flex: 1, gap: 3 },
-  contactLabel: { color: colors.muted, fontSize: 11, fontWeight: "500" },
-  contactValue: { color: colors.ink, fontSize: 14, fontWeight: "600" },
-  socialSection: { paddingHorizontal: 20, paddingTop: 16, paddingBottom: 18 },
-  sectionLabel: { color: colors.muted, fontSize: 13, fontWeight: "600" },
-  socialRow: { flexDirection: "row", alignItems: "center", gap: 20, marginTop: 14 },
-  socialItem: { width: 32, height: 34, alignItems: "center", justifyContent: "center" },
-  paymentSection: { minHeight: 64, paddingHorizontal: 20, borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.line, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  paymentMark: { minWidth: 43, height: 32, paddingHorizontal: 6, borderRadius: 6, alignItems: "center", justifyContent: "center" },
-  paymentText: { color: "#FFFFFF", fontSize: 10, fontWeight: "900" },
-  applePay: { backgroundColor: "#08090C" },
-  stripe: { backgroundColor: "#635BFF" },
-  amex: { backgroundColor: "#3478C8" },
-  amazonPay: { backgroundColor: "#333941" },
-  mastercard: { backgroundColor: "#111318" },
-  visa: { backgroundColor: "#263DC8" },
-  copyright: { paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8, color: colors.muted, fontSize: 11, fontWeight: "500" },
+  contactLabel: { color: "#B6B8C2", fontSize: 16, fontWeight: "600" },
+  contactValue: { color: colors.ink, fontSize: 16, fontWeight: "700" },
+  socialSection: { paddingHorizontal: 24, paddingTop: 24, paddingBottom: 23, marginTop: 26, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },
+  sectionLabel: { color: "#B6B8C2", fontSize: 16, fontWeight: "500" },
+  socialRow: { flexDirection: "row", alignItems: "center", gap: 30, marginTop: 22 },
+  socialIcon: { width: 21, height: 21, resizeMode: "contain" },
+  paymentImage: { width: "100%", maxWidth: 310, aspectRatio: 292 / 24 },
+  paymentSection: { minHeight: 58, paddingHorizontal: 24, borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.line, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  copyright: { paddingHorizontal: 24, paddingTop: 20, paddingBottom: 14, color: colors.ink, fontSize: 14, fontWeight: "500" },
   detailPage: { flex: 1, paddingHorizontal: 20, paddingTop: 28 },
   detailIcon: { width: 56, height: 56, borderRadius: 18, alignItems: "center", justifyContent: "center", backgroundColor: colors.paleBrand },
   detailTitle: { marginTop: 18, color: colors.ink, fontSize: 20, fontWeight: "700" },

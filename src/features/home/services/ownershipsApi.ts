@@ -1,6 +1,8 @@
+import { AXTAR_API_BASE_URL } from "./axtarApi";
+
 import type { Business } from "../data/homeData";
 
-const OWNERSHIPS_API_URL = "https://api.axtar.az/api/ownerships";
+const OWNERSHIPS_API_URL = `${AXTAR_API_BASE_URL}ownerships`;
 
 type ApiOwnership = {
   id: number | string;
@@ -21,6 +23,8 @@ type ApiOwnership = {
   socials?: Record<string, string | null> | null;
   main_image?: string | null;
   main_image_full?: string | null;
+  cover_image?: string | null;
+  cover_image_full?: string | null;
   images?: string[] | null;
   images_full?: string[] | null;
   products_count?: number | null;
@@ -73,7 +77,8 @@ function mapOwnership(ownership: ApiOwnership): Business {
     activeMenuLinks: ownership.active_menu_links ?? [],
     workDayNames: ownership.work_day_names ?? [],
     socials: ownership.socials ?? {},
-    image: ownership.main_image ?? ownership.main_image_full ?? undefined,
+    image: ownership.main_image || ownership.main_image_full || undefined,
+    coverImage: ownership.cover_image || ownership.cover_image_full || undefined,
     images: ownership.images?.length ? ownership.images : ownership.images_full ?? [],
     productsCount,
     status: ownership.status ?? undefined,
@@ -83,8 +88,9 @@ function mapOwnership(ownership: ApiOwnership): Business {
   };
 }
 
-export async function fetchOwnerships(page = 1): Promise<OwnershipsPage> {
-  const response = await fetch(`${OWNERSHIPS_API_URL}?page=${page}`, {
+export async function fetchOwnerships(page = 1, signal?: AbortSignal): Promise<OwnershipsPage> {
+  const response = await fetch(page === 1 ? OWNERSHIPS_API_URL : `${OWNERSHIPS_API_URL}?page=${page}`, {
+    signal,
     headers: { Accept: "application/json" },
   });
   if (!response.ok) {
@@ -92,7 +98,7 @@ export async function fetchOwnerships(page = 1): Promise<OwnershipsPage> {
   }
 
   const payload = await response.json() as OwnershipsResponse;
-  if (!Array.isArray(payload.data)) {
+  if (payload?.success === false || !Array.isArray(payload?.data)) {
     throw new Error("API cavabının formatı gözlənilən kimi deyil");
   }
 
